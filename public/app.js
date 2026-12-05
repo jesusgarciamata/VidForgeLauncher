@@ -6,13 +6,14 @@ const elements = {
   message: document.querySelector("#message"),
   error: document.querySelector("#error"),
   start: document.querySelector("#start"),
+  check: document.querySelector("#check"),
   retry: document.querySelector("#retry"),
   lastCheck: document.querySelector("#last-check"),
   nextCheck: document.querySelector("#next-check"),
   connection: document.querySelector("#connection"),
 };
 
-let currentProject = null;
+let actionPending = false;
 
 const phaseLabels = {
   idle: "En espera",
@@ -44,7 +45,7 @@ async function api(path, options = {}) {
     },
   });
   const body = await response.json().catch(() => ({}));
-  if (response.status === 401) {
+  if (response.status === 401 && body.code === "unauthorized") {
     location.href = "/login";
     throw new Error("Sesión finalizada");
   }
@@ -53,7 +54,6 @@ async function api(path, options = {}) {
 }
 
 function render(project) {
-  currentProject = project;
   const phase = project.phase || "idle";
   elements.status.textContent = phaseLabels[phase] || phase;
   elements.status.className = `status status-${phase}`;
@@ -69,7 +69,9 @@ function render(project) {
   elements.start.disabled = running || project.halted;
   elements.checkbox.disabled = running || project.halted;
   elements.retry.hidden = !project.halted;
-  elements.retry.disabled = project.busy;
+  elements.retry.disabled = project.busy || actionPending;
+  elements.check.hidden = !project.halted || !project.jobId || project.recordId == null;
+  elements.check.disabled = project.busy || actionPending;
 }
 
 async function refresh() {
@@ -108,22 +110,27 @@ elements.start.addEventListener("click", async () => {
   }
 });
 
-elements.retry.addEventListener("click", async () => {
-  const accepted = confirm("Se reintentará manualmente el trabajo detenido. Confirma que quieres continuar.");
-  if (!accepted) return;
+async function runRecovery(action) {
+  if (actionPending) return;
+  actionPending = true;
+  elements.check.disabled = true;
   elements.retry.disabled = true;
   try {
-    const body = await api("/api/projects/energy/retry", {
-      method: "POST",
-      body: "{}",
-    });
+    const body = await api(`/api/projects/energy/${action}`, { method: "POST", body: "{}" });
+    actionPending = false;
     render(body.project);
   } catch (error) {
+    actionPending = false;
+    await refresh();
     elements.error.hidden = false;
     elements.error.textContent = error.message;
-  } finally {
-    await refresh();
   }
+}
+
+elements.check.addEventListener("click", () => runRecovery("check"));
+
+elements.retry.addEventListener("click", () => {
+  if (confirm("¿Quieres reintentar la operación que quedó detenida?")) return runRecovery("retry");
 });
 
 refresh();

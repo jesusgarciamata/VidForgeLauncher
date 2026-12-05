@@ -197,3 +197,65 @@ test("failed detiene la cola y no procesa el siguiente Ready", async () => {
     orchestrator.shutdown();
   }
 });
+
+for (const action of ["checkHaltedJob", "retry"]) {
+  test(`${action} reconoce un job completado manualmente y habilita Iniciar`, async () => {
+    const records = [
+      { ...record, Status: "Failed", VidForgeJobId: "job-1" },
+      { ...record, Id: 8, Title: "Second" },
+    ];
+    const store = memoryStore();
+    await store.save({
+      version: 1,
+      project: {
+        id: "energy",
+        phase: "halted",
+        halted: true,
+        stopReason: "terminal",
+        recordId: 7,
+        jobId: "job-1",
+        jobStatus: "failed",
+      },
+    });
+    const created = [];
+    let status = "failed";
+    const orchestrator = new EnergyOrchestrator({
+      nocodb: fakeNoco(records),
+      vidforge: {
+        async getJob(id) {
+          assert.equal(id, "job-1");
+          return { id, status, completedAt: "2026-12-04T03:00:00.000Z" };
+        },
+        async retryJob() { assert.fail("No debe reintentar un job completado"); },
+        async createJob(next) {
+          created.push(next.Id);
+          return { jobId: "job-2", status: "queued" };
+        },
+      },
+      store,
+      pollIntervalMs: 60_000,
+      timezone: "America/Mexico_City",
+    });
+
+    try {
+      await orchestrator.init();
+      await orchestrator.checkHaltedJob();
+      assert.equal(orchestrator.publicState().halted, true);
+      assert.equal(records[0].Status, "Failed");
+
+      status = "completed";
+      await orchestrator[action]();
+      assert.equal(records[0].Status, "Done 03/12");
+      assert.equal(records[0].VidForgeJobId, "job-1");
+      assert.equal(records[1].Status, "Ready");
+      assert.deepEqual(created, []);
+      assert.equal((await store.load()).project.halted, false);
+
+      await orchestrator.start();
+      await waitFor(() => orchestrator.state.phase === "monitoring");
+      assert.deepEqual(created, [8]);
+    } finally {
+      orchestrator.shutdown();
+    }
+  });
+}

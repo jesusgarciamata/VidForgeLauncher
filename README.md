@@ -115,6 +115,8 @@ El payload conserva el preset solicitado para formato, voz, carpeta y modelo. Se
 
 ## Reintentos
 
+Si finalizas manualmente el mismo job en VidForge, pulsa `Verificar en VidForge`. En cuanto su API devuelva `completed`, el panel guardará `Done DD/MM` en NocoDB y habilitará `Iniciar`. La cola se reanuda cuando vuelvas a seleccionar Energy y pulses `Iniciar`.
+
 No existen reintentos automáticos de un job fallido. El botón `Reintentar` requiere una acción explícita:
 
 - Para un job `failed`, llama a `POST /api/v1/jobs/:id/retry` y conserva el mismo `VidForgeJobId`.

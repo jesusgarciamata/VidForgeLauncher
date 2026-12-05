@@ -147,7 +147,14 @@ async function handler(request, response) {
     if (request.method === "POST" && url.pathname === "/api/projects/energy/retry") {
       rejectCrossSite(request);
       await jsonBody(request);
-      return json(response, 202, { project: await orchestrator.retry() });
+      await orchestrator.retry();
+      return json(response, 202, { project: orchestrator.publicState() });
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/projects/energy/check") {
+      rejectCrossSite(request);
+      await jsonBody(request);
+      return json(response, 200, { project: await orchestrator.checkHaltedJob() });
     }
 
     if (request.method === "GET" && url.pathname === "/") {

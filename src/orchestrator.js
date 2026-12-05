@@ -16,6 +16,10 @@ function completionStatus(timezone, date = new Date()) {
   return `Done ${formatted}`;
 }
 
+function jobStatus(job) {
+  return String(job?.status || "").trim().toLowerCase();
+}
+
 export class EnergyOrchestrator {
   constructor({ nocodb, vidforge, store, pollIntervalMs, timezone }) {
     this.nocodb = nocodb;
@@ -52,9 +56,9 @@ export class EnergyOrchestrator {
     return { ...this.state, busy: this.busy };
   }
 
-  async persist() {
-    this.state.updatedAt = isoNow();
-    await this.store.save({ version: 1, project: this.state, updatedAt: this.state.updatedAt });
+  async persist(state = this.state) {
+    state.updatedAt = isoNow();
+    await this.store.save({ version: 1, project: state, updatedAt: state.updatedAt });
   }
 
   async init() {
@@ -100,7 +104,7 @@ export class EnergyOrchestrator {
       throw new ApiError("Energy ya está en ejecución", { status: 409, code: "already_running" });
     }
     if (this.state.halted) {
-      throw new ApiError("Energy está detenido. Usa Reintentar antes de continuar", {
+      throw new ApiError("Energy está detenido. Verifica el job en VidForge o usa Reintentar", {
         status: 409,
         code: "project_halted",
       });
@@ -226,7 +230,7 @@ export class EnergyOrchestrator {
     this.busy = true;
     try {
       const job = await this.vidforge.getJob(this.state.jobId);
-      const status = String(job?.status || "").toLowerCase();
+      const status = jobStatus(job);
       this.state.lastCheckedAt = isoNow();
       this.state.nextCheckAt = null;
       this.state.jobStatus = status || "unknown";
@@ -280,6 +284,45 @@ export class EnergyOrchestrator {
     }
   }
 
+  async recoverCompletedJob(job) {
+    const completedAt = new Date(job.completedAt ?? NaN);
+    const date = Number.isNaN(completedAt.getTime()) ? new Date() : completedAt;
+    await this.nocodb.updateRecord(this.state.recordId, {
+      Status: completionStatus(this.timezone, date),
+      VidForgeJobId: this.state.jobId,
+    });
+    await this.finishQueue(
+      "Job completado en VidForge. Selecciona Energy y pulsa Iniciar para continuar",
+      { lastCheckedAt: isoNow() },
+    );
+  }
+
+  async checkHaltedJob() {
+    if (this.busy || this.state.queueActive) {
+      throw new ApiError("Energy ya está en ejecución", { status: 409, code: "already_running" });
+    }
+    if (!this.state.halted || !this.state.jobId || this.state.recordId == null) {
+      throw new ApiError("No hay un job detenido que verificar", { status: 409, code: "no_halted_job" });
+    }
+
+    this.busy = true;
+    try {
+      const job = await this.vidforge.getJob(this.state.jobId);
+      const status = jobStatus(job);
+      this.state.lastCheckedAt = isoNow();
+      if (status === "completed") {
+        await this.recoverCompletedJob(job);
+      } else {
+        this.state.jobStatus = status || "unknown";
+        this.state.error = `VidForge reporta ${status || "un estado desconocido"}. La cola sigue detenida.`;
+        await this.persist();
+      }
+    } finally {
+      this.busy = false;
+    }
+    return this.publicState();
+  }
+
   async retry() {
     if (this.busy || this.state.queueActive) {
       throw new ApiError("Energy ya está en ejecución", { status: 409, code: "already_running" });
@@ -290,7 +333,18 @@ export class EnergyOrchestrator {
 
     this.busy = true;
     try {
-      const status = String(this.state.jobStatus || "").toLowerCase();
+      const job = this.state.jobId ? await this.vidforge.getJob(this.state.jobId) : null;
+      const status = jobStatus(job);
+      if (status === "completed") {
+        await this.recoverCompletedJob(job);
+        return this.publicState();
+      }
+      if (job && !WAITING_STATUSES.has(status) && !FAILED_STATUSES.has(status)) {
+        throw new ApiError("No se reconoce el estado actual del job en VidForge", {
+          status: 409,
+          code: "unknown_job_status",
+        });
+      }
       if (this.state.stopReason === "terminal" && status === "failed" && this.state.jobId) {
         await this.vidforge.retryJob(this.state.jobId);
         await this.nocodb.updateRecord(this.state.recordId, {
@@ -309,7 +363,13 @@ export class EnergyOrchestrator {
         return this.publicState();
       }
 
-      if (this.state.stopReason === "operational" && this.state.jobId) {
+      if (this.state.jobId && (WAITING_STATUSES.has(status) || this.state.stopReason === "operational")) {
+        if (WAITING_STATUSES.has(status)) {
+          await this.nocodb.updateRecord(this.state.recordId, {
+            Status: "Processing",
+            VidForgeJobId: this.state.jobId,
+          });
+        }
         this.state.halted = false;
         this.state.stopReason = null;
         this.state.queueActive = true;
@@ -359,11 +419,12 @@ export class EnergyOrchestrator {
     await this.persist();
   }
 
-  async finishQueue(message) {
+  async finishQueue(message, details = {}) {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    this.state = { ...this.emptyState(), message };
-    await this.persist();
+    const nextState = { ...this.emptyState(), message, ...details };
+    await this.persist(nextState);
+    this.state = nextState;
   }
 
   defer(callback, delayMs) {
