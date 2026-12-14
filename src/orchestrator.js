@@ -20,8 +20,10 @@ function jobStatus(job) {
   return String(job?.status || "").trim().toLowerCase();
 }
 
-export class EnergyOrchestrator {
-  constructor({ nocodb, vidforge, store, pollIntervalMs, timezone }) {
+export class ProjectOrchestrator {
+  constructor({ id = "energy", name = "Energy", nocodb, vidforge, store, pollIntervalMs, timezone }) {
+    this.id = id;
+    this.name = name;
     this.nocodb = nocodb;
     this.vidforge = vidforge;
     this.store = store;
@@ -34,8 +36,8 @@ export class EnergyOrchestrator {
 
   emptyState() {
     return {
-      id: "energy",
-      name: "Energy",
+      id: this.id,
+      name: this.name,
       phase: "idle",
       queueActive: false,
       halted: false,
@@ -63,8 +65,8 @@ export class EnergyOrchestrator {
 
   async init() {
     const saved = await this.store.load();
-    if (saved?.project?.id === "energy") {
-      this.state = { ...this.emptyState(), ...saved.project };
+    if (saved?.project?.id === this.id) {
+      this.state = { ...this.emptyState(), ...saved.project, name: this.name };
     }
 
     if (this.state.halted) return;
@@ -101,20 +103,29 @@ export class EnergyOrchestrator {
 
   async start() {
     if (this.busy || this.state.queueActive) {
-      throw new ApiError("Energy ya está en ejecución", { status: 409, code: "already_running" });
+      throw new ApiError(`${this.name} ya está en ejecución`, { status: 409, code: "already_running" });
     }
     if (this.state.halted) {
-      throw new ApiError("Energy está detenido. Verifica el job en VidForge o usa Reintentar", {
+      throw new ApiError(`${this.name} está detenido. Verifica el job en VidForge o usa Reintentar`, {
         status: 409,
         code: "project_halted",
       });
     }
 
-    this.state.queueActive = true;
-    this.state.phase = "starting";
-    this.state.message = "Buscando el primer registro Ready";
-    this.state.error = null;
-    await this.persist();
+    this.busy = true;
+    const starting = {
+      ...this.state,
+      queueActive: true,
+      phase: "starting",
+      message: "Buscando el primer registro Ready",
+      error: null,
+    };
+    try {
+      await this.persist(starting);
+      this.state = starting;
+    } finally {
+      this.busy = false;
+    }
     this.defer(() => this.runLoop(), 0);
     return this.publicState();
   }
@@ -292,14 +303,14 @@ export class EnergyOrchestrator {
       VidForgeJobId: this.state.jobId,
     });
     await this.finishQueue(
-      "Job completado en VidForge. Selecciona Energy y pulsa Iniciar para continuar",
+      `Job completado en VidForge. Selecciona ${this.name} y pulsa Iniciar para continuar`,
       { lastCheckedAt: isoNow() },
     );
   }
 
   async checkHaltedJob() {
     if (this.busy || this.state.queueActive) {
-      throw new ApiError("Energy ya está en ejecución", { status: 409, code: "already_running" });
+      throw new ApiError(`${this.name} ya está en ejecución`, { status: 409, code: "already_running" });
     }
     if (!this.state.halted || !this.state.jobId || this.state.recordId == null) {
       throw new ApiError("No hay un job detenido que verificar", { status: 409, code: "no_halted_job" });
@@ -325,10 +336,10 @@ export class EnergyOrchestrator {
 
   async retry() {
     if (this.busy || this.state.queueActive) {
-      throw new ApiError("Energy ya está en ejecución", { status: 409, code: "already_running" });
+      throw new ApiError(`${this.name} ya está en ejecución`, { status: 409, code: "already_running" });
     }
     if (!this.state.halted) {
-      throw new ApiError("Energy no está detenido", { status: 409, code: "not_halted" });
+      throw new ApiError(`${this.name} no está detenido`, { status: 409, code: "not_halted" });
     }
 
     this.busy = true;

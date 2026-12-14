@@ -6,24 +6,48 @@ import { loadConfig } from "./config.js";
 import { createAuth } from "./auth.js";
 import { publicError, ApiError } from "./api-error.js";
 import { NocoDbClient } from "./nocodb.js";
-import { VidForgeClient } from "./vidforge.js";
+import { VidForgeClient, buildEnergyPayload, buildEnergyGermanPayload } from "./vidforge.js";
 import { StateStore } from "./state-store.js";
-import { EnergyOrchestrator } from "./orchestrator.js";
+import { ProjectOrchestrator } from "./orchestrator.js";
 
 const config = loadConfig();
 const auth = createAuth(config);
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const publicDir = join(root, "public");
 
-const nocodb = new NocoDbClient({ ...config.nocodb, timeoutMs: config.httpTimeoutMs });
-const vidforge = new VidForgeClient({ ...config.vidforge, timeoutMs: config.httpTimeoutMs });
-const orchestrator = new EnergyOrchestrator({
-  nocodb,
-  vidforge,
-  store: new StateStore(config.stateFile),
-  pollIntervalMs: config.pollIntervalMs,
-  timezone: config.timezone,
-});
+const projectSettings = [
+  {
+    id: "energy",
+    name: "Energy",
+    tableId: config.nocodb.tableId,
+    stateFile: config.stateFile,
+    buildPayload: buildEnergyPayload,
+  },
+  {
+    id: "energy-german",
+    name: "Energy-german",
+    tableId: "mbjeqmmbfw2wdrl",
+    stateFile: `${config.stateFile}.energy-german`,
+    buildPayload: buildEnergyGermanPayload,
+  },
+];
+
+if (new Set(projectSettings.map(({ tableId }) => tableId)).size !== projectSettings.length) {
+  throw new Error("Cada proyecto debe usar una tabla NocoDB distinta. Revisa NOCODB_TABLE_ID.");
+}
+
+const projects = new Map(projectSettings.map(({ id, name, tableId, stateFile, buildPayload }) => [
+  id,
+  new ProjectOrchestrator({
+    id,
+    name,
+    nocodb: new NocoDbClient({ ...config.nocodb, tableId, timeoutMs: config.httpTimeoutMs }),
+    vidforge: new VidForgeClient({ ...config.vidforge, timeoutMs: config.httpTimeoutMs }, buildPayload),
+    store: new StateStore(stateFile),
+    pollIntervalMs: config.pollIntervalMs,
+    timezone: config.timezone,
+  }),
+]));
 
 function securityHeaders(response) {
   response.setHeader("X-Content-Type-Options", "nosniff");
@@ -130,7 +154,7 @@ async function handler(request, response) {
 
     if (request.method === "GET" && url.pathname === "/api/projects") {
       return json(response, 200, {
-        projects: [orchestrator.publicState()],
+        projects: [...projects.values()].map((project) => project.publicState()),
         pollIntervalMs: config.pollIntervalMs,
       });
     }
@@ -138,23 +162,44 @@ async function handler(request, response) {
     if (request.method === "POST" && url.pathname === "/api/projects/start") {
       rejectCrossSite(request);
       const body = await jsonBody(request);
-      if (!Array.isArray(body.projectIds) || !body.projectIds.includes("energy")) {
-        throw new ApiError("Selecciona el proyecto Energy", { status: 400, code: "project_required" });
+      const ids = body?.projectIds;
+      if (!Array.isArray(ids) || ids.length === 0 || ids.some((id) => !projects.has(id))) {
+        throw new ApiError("Selecciona al menos un proyecto válido", { status: 400, code: "project_required" });
       }
-      return json(response, 202, { project: await orchestrator.start() });
+
+      const selected = [...new Set(ids)];
+      if (selected.length === 1) {
+        const project = await projects.get(selected[0]).start();
+        return json(response, 202, { project, projects: [project], errors: [] });
+      }
+
+      const results = await Promise.allSettled(selected.map((id) => projects.get(id).start()));
+      const started = [];
+      const errors = [];
+      results.forEach((result, index) => {
+        if (result.status === "fulfilled") {
+          started.push(result.value);
+        } else {
+          const id = selected[index];
+          const { message } = publicError(result.reason);
+          errors.push({ id, message });
+        }
+      });
+      return json(response, 202, { projects: started, errors });
     }
 
-    if (request.method === "POST" && url.pathname === "/api/projects/energy/retry") {
+    const action = /^\/api\/projects\/([a-z0-9-]+)\/(check|retry)$/.exec(url.pathname);
+    if (request.method === "POST" && action) {
       rejectCrossSite(request);
       await jsonBody(request);
-      await orchestrator.retry();
-      return json(response, 202, { project: orchestrator.publicState() });
-    }
-
-    if (request.method === "POST" && url.pathname === "/api/projects/energy/check") {
-      rejectCrossSite(request);
-      await jsonBody(request);
-      return json(response, 200, { project: await orchestrator.checkHaltedJob() });
+      const [, id, operation] = action;
+      const project = projects.get(id);
+      if (!project) return json(response, 404, { error: "Proyecto desconocido" });
+      if (operation === "check") {
+        return json(response, 200, { project: await project.checkHaltedJob() });
+      }
+      await project.retry();
+      return json(response, 202, { project: project.publicState() });
     }
 
     if (request.method === "GET" && url.pathname === "/") {
@@ -172,14 +217,14 @@ async function handler(request, response) {
   }
 }
 
-await orchestrator.init();
+await Promise.all([...projects.values()].map((project) => project.init()));
 const server = createServer(handler);
 server.listen(config.port, "0.0.0.0", () => {
   console.log(`VidForgeLauncher escuchando en el puerto ${config.port}`);
 });
 
 function shutdown() {
-  orchestrator.shutdown();
+  for (const project of projects.values()) project.shutdown();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(1), 10_000).unref();
 }

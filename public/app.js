@@ -1,19 +1,11 @@
-const elements = {
-  checkbox: document.querySelector("#energy-check"),
-  status: document.querySelector("#status"),
-  title: document.querySelector("#current-title"),
-  jobId: document.querySelector("#job-id"),
-  message: document.querySelector("#message"),
-  error: document.querySelector("#error"),
-  start: document.querySelector("#start"),
-  check: document.querySelector("#check"),
-  retry: document.querySelector("#retry"),
-  lastCheck: document.querySelector("#last-check"),
-  nextCheck: document.querySelector("#next-check"),
-  connection: document.querySelector("#connection"),
-};
-
-let actionPending = false;
+const table = document.querySelector("#project-rows");
+const template = document.querySelector("#project-row");
+const start = document.querySelector("#start");
+const errorBox = document.querySelector("#error");
+const connection = document.querySelector("#connection");
+const rows = new Map();
+let starting = false;
+let revision = 0;
 
 const phaseLabels = {
   idle: "En espera",
@@ -26,112 +18,156 @@ const phaseLabels = {
   halted: "Detenido",
 };
 
-function formatDate(value) {
-  if (!value) return null;
+function formatDate(value, fallback) {
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
+  if (!value || Number.isNaN(date.getTime())) return fallback;
   return new Intl.DateTimeFormat("es-MX", {
     dateStyle: "short",
     timeStyle: "medium",
   }).format(date);
 }
 
-async function api(path, options = {}) {
-  const response = await fetch(path, {
-    ...options,
-    headers: {
-      "Content-Type": "application/json",
-      ...(options.headers || {}),
-    },
+async function api(path, body) {
+  const response = await fetch(path, body === undefined ? {} : {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
   });
-  const body = await response.json().catch(() => ({}));
-  if (response.status === 401 && body.code === "unauthorized") {
+  const data = await response.json().catch(() => ({}));
+  if (response.status === 401 && data.code === "unauthorized") {
     location.href = "/login";
     throw new Error("Sesión finalizada");
   }
-  if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
-  return body;
+  if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+  return data;
+}
+
+function selectedIds() {
+  return [...rows].filter(([, row]) => row.checkbox.checked && !row.checkbox.disabled)
+    .map(([id]) => id);
+}
+
+function updateStartButton() {
+  start.disabled = starting || !selectedIds().length;
+}
+
+function showError(message) {
+  errorBox.hidden = !message;
+  errorBox.textContent = message;
+}
+
+function createRow(project) {
+  const element = template.content.firstElementChild.cloneNode(true);
+  const row = {
+    checkbox: element.querySelector("input"),
+    status: element.querySelector(".status"),
+    title: element.querySelector(".job-title"),
+    meta: element.querySelector(".job-meta"),
+    message: element.querySelector(".project-message"),
+    error: element.querySelector(".project-error"),
+    lastCheck: element.querySelector(".last-check"),
+    nextCheck: element.querySelector(".next-check"),
+    actions: element.querySelector(".project-actions"),
+    check: element.querySelector(".check"),
+    retry: element.querySelector(".retry"),
+    pending: false,
+    actionError: "",
+  };
+  element.querySelector(".project-name").textContent = project.name;
+  row.checkbox.setAttribute("aria-label", `Seleccionar ${project.name}`);
+  row.checkbox.addEventListener("change", updateStartButton);
+  row.check.setAttribute("aria-label", `Verificar ${project.name} en VidForge`);
+  row.retry.setAttribute("aria-label", `Reintentar ${project.name}`);
+  row.check.addEventListener("click", () => recover(project.id, "check"));
+  row.retry.addEventListener("click", () => {
+    if (confirm(`¿Quieres reintentar la operación detenida de ${project.name}?`)) {
+      recover(project.id, "retry");
+    }
+  });
+  table.append(element);
+  rows.set(project.id, row);
+  return row;
 }
 
 function render(project) {
+  const row = rows.get(project.id) || createRow(project);
+  row.project = project;
   const phase = project.phase || "idle";
-  elements.status.textContent = phaseLabels[phase] || phase;
-  elements.status.className = `status status-${phase}`;
-  elements.title.textContent = project.title || "Sin trabajo activo";
-  elements.jobId.textContent = project.jobId ? `Job: ${project.jobId}` : "";
-  elements.message.textContent = project.message || "";
-  elements.error.hidden = !project.error;
-  elements.error.textContent = project.error || "";
-  elements.lastCheck.textContent = formatDate(project.lastCheckedAt) || "Todavía no realizada";
-  elements.nextCheck.textContent = formatDate(project.nextCheckAt) || "Sin programar";
-
-  const running = project.queueActive || project.busy;
-  elements.start.disabled = running || project.halted;
-  elements.checkbox.disabled = running || project.halted;
-  elements.retry.hidden = !project.halted;
-  elements.retry.disabled = project.busy || actionPending;
-  elements.check.hidden = !project.halted || !project.jobId || project.recordId == null;
-  elements.check.disabled = project.busy || actionPending;
+  row.status.textContent = phaseLabels[phase] || phase;
+  row.status.className = `status status-${phase}`;
+  row.title.textContent = project.title || "Sin trabajo activo";
+  row.meta.textContent = project.jobId ? `Job: ${project.jobId}` : "";
+  row.message.textContent = project.message || "";
+  row.error.textContent = row.actionError || project.error || "";
+  row.error.hidden = !row.error.textContent;
+  row.lastCheck.textContent = `Última: ${formatDate(project.lastCheckedAt, "sin registro")}`;
+  row.nextCheck.textContent = `Próxima: ${formatDate(project.nextCheckAt, "sin programar")}`;
+  row.checkbox.disabled = project.queueActive || project.busy || project.halted;
+  if (row.checkbox.disabled) row.checkbox.checked = false;
+  row.actions.hidden = !project.halted;
+  row.check.hidden = !project.jobId || project.recordId == null;
+  row.check.disabled = project.busy || row.pending;
+  row.retry.disabled = project.busy || row.pending;
 }
 
 async function refresh() {
+  const requestRevision = revision;
   try {
-    const body = await api("/api/projects", { method: "GET", headers: {} });
-    render(body.projects[0]);
-    elements.connection.textContent = "Conectado";
-    elements.connection.classList.add("connection-ok");
+    const { projects } = await api("/api/projects");
+    if (requestRevision !== revision) return;
+    projects.forEach(render);
+    connection.textContent = "Conectado";
+    connection.classList.add("connection-ok");
+    updateStartButton();
   } catch (error) {
-    elements.connection.textContent = "Sin conexión";
-    elements.connection.classList.remove("connection-ok");
-    elements.error.hidden = false;
-    elements.error.textContent = error.message;
+    if (requestRevision !== revision) return;
+    connection.textContent = "Sin conexión";
+    connection.classList.remove("connection-ok");
+    showError(error.message);
   }
 }
 
-elements.start.addEventListener("click", async () => {
-  if (!elements.checkbox.checked) {
-    elements.error.hidden = false;
-    elements.error.textContent = "Selecciona Energy antes de iniciar.";
-    elements.checkbox.focus();
-    return;
-  }
-  elements.start.disabled = true;
+start.addEventListener("click", async () => {
+  const projectIds = selectedIds();
+  if (!projectIds.length || starting) return;
+  starting = true;
+  revision++;
+  updateStartButton();
+  showError("");
   try {
-    const body = await api("/api/projects/start", {
-      method: "POST",
-      body: JSON.stringify({ projectIds: ["energy"] }),
-    });
-    render(body.project);
+    const result = await api("/api/projects/start", { projectIds });
+    result.projects.forEach(render);
+    showError(result.errors.map(({ id, message }) => `${rows.get(id).project.name}: ${message}`).join(" · "));
   } catch (error) {
-    elements.error.hidden = false;
-    elements.error.textContent = error.message;
+    showError(error.message);
   } finally {
+    starting = false;
+    revision++;
+    updateStartButton();
     await refresh();
   }
 });
 
-async function runRecovery(action) {
-  if (actionPending) return;
-  actionPending = true;
-  elements.check.disabled = true;
-  elements.retry.disabled = true;
+async function recover(id, action) {
+  const row = rows.get(id);
+  if (row.pending) return;
+  row.pending = true;
+  row.actionError = "";
+  revision++;
+  render(row.project);
   try {
-    const body = await api(`/api/projects/energy/${action}`, { method: "POST", body: "{}" });
-    actionPending = false;
-    render(body.project);
+    const { project } = await api(`/api/projects/${id}/${action}`, {});
+    render(project);
   } catch (error) {
-    actionPending = false;
+    row.actionError = error.message;
+  } finally {
+    row.pending = false;
+    revision++;
+    render(row.project);
+    updateStartButton();
     await refresh();
-    elements.error.hidden = false;
-    elements.error.textContent = error.message;
   }
 }
-
-elements.check.addEventListener("click", () => runRecovery("check"));
-
-elements.retry.addEventListener("click", () => {
-  if (confirm("¿Quieres reintentar la operación que quedó detenida?")) return runRecovery("retry");
-});
 
 refresh();
 setInterval(refresh, 15_000);

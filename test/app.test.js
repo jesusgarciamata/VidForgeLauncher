@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildEnergyPayload } from "../src/vidforge.js";
+import { buildEnergyPayload, buildEnergyGermanPayload } from "../src/vidforge.js";
 import { NocoDbClient } from "../src/nocodb.js";
-import { EnergyOrchestrator, completionStatus } from "../src/orchestrator.js";
+import { ProjectOrchestrator, completionStatus } from "../src/orchestrator.js";
 
 const record = {
   Id: 7,
@@ -37,6 +37,28 @@ test("rechaza un registro incompleto antes de llamar VidForge", () => {
     () => buildEnergyPayload({ ...record, Script: "" }),
     /no tiene Script/,
   );
+});
+
+test("Energy-german envía el preset alemán y los datos de su propio registro", () => {
+  const german = { ...record, Title: "Deutscher Titel", Script: "Deutsches Skript" };
+  const payload = buildEnergyGermanPayload(german);
+  assert.equal(payload.videoTitle, german.Title);
+  assert.equal(payload.customScript, german.Script);
+  assert.equal(payload.language, "German");
+  assert.equal(payload.referenceThumbnailUrl, german["Thumb Reference URL"]);
+  assert.equal(payload.generateThumbnail, true);
+  assert.equal(payload.folderId, "d6c904b8-d819-48e5-b8be-9be5804c5e74");
+  assert.equal(payload.voice.provider, "fishAudio");
+  assert.equal(payload.voice.model, "s3-pro-free");
+  assert.equal(payload.voice.voiceSettings.normalizeLoudness, true);
+  assert.equal(payload.backgroundMusic, "off");
+  assert.equal(payload.soundEffects, "off");
+  assert.equal("payload" in payload, false);
+  assert.equal("generationSettings" in payload, false);
+  assert.equal("videoLengthMinutes" in payload, false);
+  const noThumbnail = buildEnergyGermanPayload({ ...german, "Thumb Reference URL": "" });
+  assert.equal(noThumbnail.referenceThumbnailUrl, null);
+  assert.equal(noThumbnail.generateThumbnail, null);
 });
 
 test("forma el estado Done con día y mes", () => {
@@ -145,7 +167,7 @@ function fakeNoco(records) {
 
 test("completa un job y continúa hasta que no existan Ready", async () => {
   const records = [{ ...record }];
-  const orchestrator = new EnergyOrchestrator({
+  const orchestrator = new ProjectOrchestrator({
     nocodb: fakeNoco(records),
     vidforge: {
       async createJob() { return { jobId: "job-1", status: "queued" }; },
@@ -171,7 +193,7 @@ test("completa un job y continúa hasta que no existan Ready", async () => {
 test("failed detiene la cola y no procesa el siguiente Ready", async () => {
   const records = [{ ...record }, { ...record, Id: 8, Title: "Second" }];
   let created = 0;
-  const orchestrator = new EnergyOrchestrator({
+  const orchestrator = new ProjectOrchestrator({
     nocodb: fakeNoco(records),
     vidforge: {
       async createJob() {
@@ -219,7 +241,7 @@ for (const action of ["checkHaltedJob", "retry"]) {
     });
     const created = [];
     let status = "failed";
-    const orchestrator = new EnergyOrchestrator({
+    const orchestrator = new ProjectOrchestrator({
       nocodb: fakeNoco(records),
       vidforge: {
         async getJob(id) {

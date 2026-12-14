@@ -1,22 +1,26 @@
 import { ApiError } from "./api-error.js";
 import { requestJson } from "./http.js";
 
-export function buildEnergyPayload(record) {
+function recordFields(record) {
   const videoTitle = String(record.Title || "").trim();
   const customScript = String(record.Script || "").trim();
   const referenceThumbnailUrl = String(record["Thumb Reference URL"] || "").trim();
 
   if (!videoTitle) throw new ApiError("El registro no tiene Title", { code: "invalid_record" });
   if (!customScript) throw new ApiError("El registro no tiene Script", { code: "invalid_record" });
-  if (!referenceThumbnailUrl) {
+  return { videoTitle, customScript, referenceThumbnailUrl: referenceThumbnailUrl || null };
+}
+
+export function buildEnergyPayload(record) {
+  const fields = recordFields(record);
+  if (!fields.referenceThumbnailUrl) {
     throw new ApiError("El registro no tiene Thumb Reference URL", { code: "invalid_record" });
   }
 
   return {
     format: "Documentary",
     language: "English",
-    videoTitle,
-    customScript,
+    ...fields,
     voice: {
       method: "inworld",
       provider: "inworldOfficial",
@@ -30,7 +34,6 @@ export function buildEnergyPayload(record) {
       },
     },
     referenceVideoUrl: null,
-    referenceThumbnailUrl,
     cta: {
       enabled: false,
       position: null,
@@ -54,9 +57,46 @@ export function buildEnergyPayload(record) {
   };
 }
 
+export function buildEnergyGermanPayload(record) {
+  const fields = recordFields(record);
+  return {
+    format: "Documentary",
+    language: "German",
+    ...fields,
+    voice: {
+      method: "fishAudio",
+      provider: "fishAudio",
+      voiceId: "a20517d0d23048319e4ced960899187e",
+      model: "s3-pro-free",
+      voiceSettings: {
+        speed: 1,
+        volume: 1,
+        normalizeLoudness: true,
+        temperature: 0.7,
+        topP: 0.7,
+        textNormalization: true,
+      },
+      realismMode: "off",
+    },
+    aiAvatar: null,
+    referenceVideoUrl: null,
+    folderId: "d6c904b8-d819-48e5-b8be-9be5804c5e74",
+    generateThumbnail: fields.referenceThumbnailUrl ? true : null,
+    voiceoverCleanupMode: "off",
+    animationStyle: "regular",
+    storyCanvas: "auto",
+    backgroundMusic: "off",
+    soundEffects: "off",
+    model: "vidforge-fast-v1",
+    editingStyle: "custom",
+    cta: { enabled: false },
+  };
+}
+
 export class VidForgeClient {
-  constructor(config) {
+  constructor(config, buildPayload = buildEnergyPayload) {
     this.config = config;
+    this.buildPayload = buildPayload;
   }
 
   headers() {
@@ -67,7 +107,7 @@ export class VidForgeClient {
     const response = await requestJson(`${this.config.baseUrl}/api/v1/jobs`, {
       method: "POST",
       headers: this.headers(),
-      body: buildEnergyPayload(record),
+      body: this.buildPayload(record),
       timeoutMs: this.config.timeoutMs,
     });
     if (!response?.jobId) {

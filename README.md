@@ -4,7 +4,7 @@ Dashboard web mínimo para crear jobs de VidForge a partir de registros de NocoD
 
 ## Flujo implementado
 
-1. El usuario inicia sesión y selecciona `Energy`.
+1. El usuario inicia sesión, selecciona `Energy`, `Energy-german` o ambos, y pulsa `Iniciar`.
 2. La aplicación busca el primer registro con `Status = Ready`, ordenado por `Id` ascendente.
 3. Construye el payload de VidForge usando:
    - `Title` como `videoTitle`.
@@ -21,6 +21,8 @@ Dashboard web mínimo para crear jobs de VidForge a partir de registros de NocoD
 El estado operativo se guarda en `/app/data/state.json`, dentro del volumen Docker administrado `vidforge-launcher-data`. Si el contenedor se reinicia durante un job, la aplicación recupera el `VidForgeJobId` y continúa vigilándolo. No guarda claves en ese archivo.
 
 ## Requisitos
+
+`Energy` utiliza la tabla configurada en `NOCODB_TABLE_ID`. `Energy-german` utiliza `mbjeqmmbfw2wdrl` y comparte la conexión y el token de NocoDB. Cada proyecto procesa un job a la vez y tiene su propio estado y acciones de recuperación. El estado de Energy se conserva en `STATE_FILE` y el del proyecto alemán en el archivo con sufijo `.energy-german`, dentro del mismo volumen.
 
 - Docker Engine con Docker Compose v2.
 - Token de NocoDB con permiso de lectura y actualización de registros.
@@ -111,11 +113,13 @@ Las pruebas comprueban el payload, el filtro y actualización de NocoDB, el form
 
 ## Decisiones del payload
 
-El payload conserva el preset solicitado para formato, voz, carpeta y modelo. Se omite `videoLengthMinutes` porque la API de VidForge indica que no debe enviarse junto con `customScript`. También se omiten controles exclusivos de la interfaz, como `customScriptEnabled` y `referenceVideoEnabled`.
+Energy conserva su preset en inglés. Energy-german usa German, Fish Audio `s3-pro-free`, la carpeta `d6c904b8-d819-48e5-b8be-9be5804c5e74` y desactiva música, efectos y limpieza de voz. Si la referencia de miniatura está vacía en la tabla alemana, se envía como `null` y se hereda el ajuste de generación de VidForge.
+
+El endpoint público recibe los campos del video en el objeto raíz. La captura `generationSettings` del ejemplo corresponde al estado registrado por VidForge. Con `customScript` se omite `videoLengthMinutes`.
 
 ## Reintentos
 
-Si finalizas manualmente el mismo job en VidForge, pulsa `Verificar en VidForge`. En cuanto su API devuelva `completed`, el panel guardará `Done DD/MM` en NocoDB y habilitará `Iniciar`. La cola se reanuda cuando vuelvas a seleccionar Energy y pulses `Iniciar`.
+Si finalizas manualmente el mismo job en VidForge, pulsa `Verificar en VidForge` en su fila. En cuanto su API devuelva `completed`, el panel guardará `Done DD/MM` en NocoDB y podrás seleccionar de nuevo el proyecto y pulsar `Iniciar`.
 
 No existen reintentos automáticos de un job fallido. El botón `Reintentar` requiere una acción explícita:
 
