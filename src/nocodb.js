@@ -26,8 +26,18 @@ export class NocoDbClient {
   }
 
   async listByStatus(status, limit = 1) {
+    return this.listRecords(`(Status,eq,${status})`, limit);
+  }
+
+  async recordById(id) {
+    if (!/^\d+$/.test(String(id))) throw new ApiError("Id de NocoDB inválido");
+    const [record] = await this.listRecords(`(Id,eq,${id})`, 1);
+    return String(record?.Id) === String(id) ? record : null;
+  }
+
+  async listRecords(where, limit) {
     const url = new URL(this.recordsUrl());
-    url.searchParams.set("where", `(Status,eq,${status})`);
+    url.searchParams.set("where", where);
     url.searchParams.set("sort", "Id");
     url.searchParams.set("limit", String(limit));
 

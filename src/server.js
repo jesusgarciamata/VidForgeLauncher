@@ -188,15 +188,18 @@ async function handler(request, response) {
       return json(response, 202, { projects: started, errors });
     }
 
-    const action = /^\/api\/projects\/([a-z0-9-]+)\/(check|retry)$/.exec(url.pathname);
+    const action = /^\/api\/projects\/([a-z0-9-]+)\/(check|retry|confirm-cancellation)$/.exec(url.pathname);
     if (request.method === "POST" && action) {
       rejectCrossSite(request);
-      await jsonBody(request);
+      const body = await jsonBody(request);
       const [, id, operation] = action;
       const project = projects.get(id);
       if (!project) return json(response, 404, { error: "Proyecto desconocido" });
       if (operation === "check") {
         return json(response, 200, { project: await project.checkHaltedJob() });
+      }
+      if (operation === "confirm-cancellation") {
+        return json(response, 200, { project: await project.confirmCancellation(body?.jobId) });
       }
       await project.retry();
       return json(response, 202, { project: project.publicState() });

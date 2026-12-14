@@ -96,6 +96,8 @@ test("NocoDB v2 filtra Ready, ordena por Id y actualiza por PATCH", async () => 
     assert.equal(listUrl.searchParams.get("where"), "(Status,eq,Ready)");
     assert.equal(listUrl.searchParams.get("sort"), "Id");
     assert.equal(requests[0].options.headers["xc-token"], "token");
+    assert.equal((await client.recordById(7)).Id, 7);
+    assert.equal(new URL(requests[2].url).searchParams.get("where"), "(Id,eq,7)");
     assert.deepEqual(JSON.parse(requests[1].options.body), [{
       Id: 7,
       Status: "Processing",
@@ -134,6 +136,8 @@ test("NocoDB v3 usa baseId y separa id de fields", async () => {
     assert.equal(found.Title, "Energy");
     await client.updateRecord(7, { Status: "Processing" });
     assert.equal(new URL(requests[0].url).pathname, "/api/v3/data/base-1/table-1/records");
+    assert.equal((await client.recordById(7)).Id, 7);
+    assert.equal(await client.recordById(8), null);
     assert.deepEqual(JSON.parse(requests[1].options.body), [{
       id: 7,
       fields: { Status: "Processing" },
@@ -153,6 +157,9 @@ function memoryStore() {
 
 function fakeNoco(records) {
   return {
+    async recordById(id) {
+      return records.find((item) => item.Id === id) || null;
+    },
     async firstReady() {
       return records.filter((item) => item.Status === "Ready").sort((a, b) => a.Id - b.Id)[0] || null;
     },
@@ -164,6 +171,100 @@ function fakeNoco(records) {
     },
   };
 }
+
+function cancellationFixture(status = "canceled") {
+  const records = [{ ...record }, { ...record, Id: 8, Title: "Second" }];
+  const created = [];
+  const store = memoryStore();
+  const nocodb = fakeNoco(records);
+  const vidforge = {
+    async createJob(next) {
+      created.push(next.Id);
+      return { jobId: `job-${created.length}`, status: "running" };
+    },
+    async getJob(id) { return { id, status }; },
+  };
+  const spawn = () => new ProjectOrchestrator({ nocodb, vidforge, store, pollIntervalMs: 300_000 });
+  return { records, created, store, nocodb, vidforge, spawn };
+}
+
+for (const status of ["canceled", "cancelled"]) {
+  test(`${status} detiene la cola y la confirmación solo habilita Iniciar, incluso tras reiniciar`, async (t) => {
+    const { records, created, store, spawn } = cancellationFixture(status);
+    const project = spawn();
+    t.after(() => project.shutdown());
+    await project.start();
+    await waitFor(() => project.state.phase === "monitoring");
+    await project.poll();
+    assert.equal(project.timer, null);
+    assert.equal(project.publicState().canConfirmCancellation, true);
+    await assert.rejects(project.start(), { code: "project_halted" });
+    assert.equal(records[0].Status, "Failed");
+    assert.equal(records[0].VidForgeJobId, "job-1");
+
+    const restored = spawn();
+    t.after(() => restored.shutdown());
+    await restored.init();
+    const result = await restored.confirmCancellation("job-1");
+    assert.equal(result.phase, "idle");
+    assert.equal(result.queueActive, false);
+    assert.equal(result.busy, false);
+    assert.equal(result.canConfirmCancellation, false);
+    assert.equal((await store.load()).project.halted, false);
+    await assert.rejects(restored.confirmCancellation("job-1"), { code: "no_cancellation" });
+    assert.equal(records[0].VidForgeJobId, "job-1");
+    assert.equal(records[0].Status, "Failed");
+    assert.equal(records[1].Status, "Ready");
+    assert.deepEqual(created, [7]);
+
+    await restored.start();
+    await waitFor(() => restored.state.phase === "monitoring");
+    assert.deepEqual(created, [7, 8]);
+  });
+}
+
+test("una cancelación persiste aunque NocoDB falle y se sincroniza al confirmar", async (t) => {
+  const { records, created, store, nocodb, spawn } = cancellationFixture();
+  const project = spawn();
+  t.after(() => project.shutdown());
+  await project.start();
+  await waitFor(() => project.state.phase === "monitoring");
+  const update = nocodb.updateRecord;
+  nocodb.updateRecord = async () => { throw new Error("NocoDB no disponible"); };
+  await project.poll();
+  assert.equal((await store.load()).project.halted, true);
+  assert.equal(project.timer, null);
+  await assert.rejects(project.confirmCancellation("job-1"), /NocoDB no disponible/);
+  assert.equal(project.state.halted, true);
+  assert.equal(records[0].Status, "Processing");
+  nocodb.updateRecord = update;
+  await project.confirmCancellation("job-1");
+  assert.equal(records[0].Status, "Failed");
+  assert.deepEqual(created, [7]);
+});
+
+test("rechaza una confirmación obsoleta, un cambio en VidForge o un registro reasignado", async () => {
+  const { records, created, store, vidforge, spawn } = cancellationFixture();
+  Object.assign(records[0], { Status: "Failed", VidForgeJobId: "job-1" });
+  await store.save({ version: 1, project: {
+    id: "energy", phase: "halted", halted: true, stopReason: "terminal",
+    recordId: 7, jobId: "job-1", jobStatus: "canceled",
+  } });
+  const project = spawn();
+  await project.init();
+  await assert.rejects(project.confirmCancellation("otro"), { code: "no_cancellation" });
+  for (const status of ["running", "queued", "failed", "completed"]) {
+    vidforge.getJob = async (id) => ({ id, status });
+    await assert.rejects(project.confirmCancellation("job-1"), { code: "cancellation_unconfirmed" });
+  }
+  vidforge.getJob = async (id) => ({ id, status: "canceled" });
+  Object.assign(records[0], { Status: "Processing", VidForgeJobId: "job-nuevo" });
+  await assert.rejects(project.confirmCancellation("job-1"), { code: "record_conflict" });
+  assert.equal(records[0].Status, "Processing");
+  assert.equal(records[0].VidForgeJobId, "job-nuevo");
+  assert.equal(project.state.halted, true);
+  assert.deepEqual(created, []);
+});
 
 test("completa un job y continúa hasta que no existan Ready", async () => {
   const records = [{ ...record }];

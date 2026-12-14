@@ -68,6 +68,7 @@ function createRow(project) {
     lastCheck: element.querySelector(".last-check"),
     nextCheck: element.querySelector(".next-check"),
     actions: element.querySelector(".project-actions"),
+    confirmCancellation: element.querySelector(".confirm-cancellation"),
     check: element.querySelector(".check"),
     retry: element.querySelector(".retry"),
     pending: false,
@@ -77,10 +78,18 @@ function createRow(project) {
   row.checkbox.setAttribute("aria-label", `Seleccionar ${project.name}`);
   row.checkbox.addEventListener("change", updateStartButton);
   row.check.setAttribute("aria-label", `Verificar ${project.name} en VidForge`);
-  row.retry.setAttribute("aria-label", `Reintentar ${project.name}`);
+  row.confirmCancellation.addEventListener("click", () => {
+    const { jobId, title } = row.project;
+    if (confirm(`¿Confirmar la cancelación de «${title || jobId}»? El registro quedará en Failed con su identificador. La cola esperará hasta que pulses Iniciar.`)) {
+      recover(project.id, "confirm-cancellation", { jobId });
+    }
+  });
   row.check.addEventListener("click", () => recover(project.id, "check"));
   row.retry.addEventListener("click", () => {
-    if (confirm(`¿Quieres reintentar la operación detenida de ${project.name}?`)) {
+    const prompt = row.project.canConfirmCancellation
+      ? "¿Quieres volver a generar el video cancelado? Esto puede crear otro job en VidForge."
+      : `¿Quieres reintentar la operación detenida de ${project.name}?`;
+    if (confirm(prompt)) {
       recover(project.id, "retry");
     }
   });
@@ -93,7 +102,7 @@ function render(project) {
   const row = rows.get(project.id) || createRow(project);
   row.project = project;
   const phase = project.phase || "idle";
-  row.status.textContent = phaseLabels[phase] || phase;
+  row.status.textContent = project.canConfirmCancellation ? "Cancelado" : phaseLabels[phase] || phase;
   row.status.className = `status status-${phase}`;
   row.title.textContent = project.title || "Sin trabajo activo";
   row.meta.textContent = project.jobId ? `Job: ${project.jobId}` : "";
@@ -105,9 +114,14 @@ function render(project) {
   row.checkbox.disabled = project.queueActive || project.busy || project.halted;
   if (row.checkbox.disabled) row.checkbox.checked = false;
   row.actions.hidden = !project.halted;
+  row.confirmCancellation.hidden = !project.canConfirmCancellation;
+  row.confirmCancellation.disabled = project.busy || row.pending;
+  row.check.classList.toggle("button-primary", !project.canConfirmCancellation);
   row.check.hidden = !project.jobId || project.recordId == null;
   row.check.disabled = project.busy || row.pending;
   row.retry.disabled = project.busy || row.pending;
+  row.retry.textContent = project.canConfirmCancellation ? "Volver a generar" : "Reintentar";
+  row.retry.setAttribute("aria-label", `${row.retry.textContent} ${project.name}`);
 }
 
 async function refresh() {
@@ -148,7 +162,7 @@ start.addEventListener("click", async () => {
   }
 });
 
-async function recover(id, action) {
+async function recover(id, action, body = {}) {
   const row = rows.get(id);
   if (row.pending) return;
   row.pending = true;
@@ -156,7 +170,7 @@ async function recover(id, action) {
   revision++;
   render(row.project);
   try {
-    const { project } = await api(`/api/projects/${id}/${action}`, {});
+    const { project } = await api(`/api/projects/${id}/${action}`, body);
     render(project);
   } catch (error) {
     row.actionError = error.message;

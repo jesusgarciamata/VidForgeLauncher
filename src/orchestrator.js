@@ -1,7 +1,8 @@
 import { ApiError } from "./api-error.js";
 
 const WAITING_STATUSES = new Set(["queued", "running"]);
-const FAILED_STATUSES = new Set(["failed", "canceled", "cancelled"]);
+const CANCELED_STATUSES = new Set(["canceled", "cancelled"]);
+const FAILED_STATUSES = new Set(["failed", ...CANCELED_STATUSES]);
 
 function isoNow() {
   return new Date().toISOString();
@@ -55,7 +56,9 @@ export class ProjectOrchestrator {
   }
 
   publicState() {
-    return { ...this.state, busy: this.busy };
+    const { halted, jobStatus, recordId, jobId } = this.state;
+    const canConfirmCancellation = halted && CANCELED_STATUSES.has(jobStatus) && recordId != null && Boolean(jobId);
+    return { ...this.state, busy: this.busy, canConfirmCancellation };
   }
 
   async persist(state = this.state) {
@@ -273,7 +276,14 @@ export class ProjectOrchestrator {
         return;
       }
 
-      if (FAILED_STATUSES.has(status)) {
+      if (CANCELED_STATUSES.has(status)) {
+        // La cancelación debe sobrevivir incluso si NocoDB no está disponible.
+        await this.halt("Job cancelado en VidForge. Confirma la cancelación para liberar el proyecto.", "terminal");
+        await this.syncCanceledRecord();
+        return;
+      }
+
+      if (status === "failed") {
         await this.nocodb.updateRecord(this.state.recordId, { Status: "Failed" });
         await this.halt(`VidForge terminó con estado ${status}. No se procesará el siguiente registro`, "terminal");
         return;
@@ -283,6 +293,10 @@ export class ProjectOrchestrator {
     } catch (error) {
       this.state.lastCheckedAt = isoNow();
       this.state.error = error.message;
+      if (this.state.halted) {
+        await this.persist();
+        return;
+      }
       if ([401, 403, 404].includes(error.status)) {
         await this.halt(error.message, "operational");
       } else {
@@ -293,6 +307,44 @@ export class ProjectOrchestrator {
     } finally {
       this.busy = false;
     }
+  }
+
+  async syncCanceledRecord() {
+    const { recordId, jobId } = this.state;
+    const record = await this.nocodb.recordById(recordId);
+    if (record?.VidForgeJobId !== jobId || !["Processing", "Failed"].includes(record.Status)) {
+      throw new ApiError("El registro de NocoDB cambió o ya no corresponde al job cancelado. Revisa su estado e identificador.", {
+        status: 409, code: "record_conflict",
+      });
+    }
+    if (record.Status === "Processing") {
+      await this.nocodb.updateRecord(recordId, { Status: "Failed" });
+    }
+  }
+
+  async confirmCancellation(jobId) {
+    if (this.busy || this.state.queueActive || !this.publicState().canConfirmCancellation || jobId !== this.state.jobId) {
+      throw new ApiError("No hay una cancelación pendiente para ese job. Actualiza el panel.", {
+        status: 409, code: "no_cancellation",
+      });
+    }
+    this.busy = true;
+    try {
+      const job = await this.vidforge.getJob(jobId);
+      if (job?.id !== jobId || !CANCELED_STATUSES.has(jobStatus(job))) {
+        throw new ApiError("VidForge no confirma la cancelación de ese job. Pulsa Verificar en VidForge.", {
+          status: 409, code: "cancellation_unconfirmed",
+        });
+      }
+      await this.syncCanceledRecord();
+      await this.finishQueue(
+        "Cancelación confirmada. Selecciona el proyecto y pulsa Iniciar cuando quieras continuar.",
+        { lastCheckedAt: isoNow() },
+      );
+    } finally {
+      this.busy = false;
+    }
+    return this.publicState();
   }
 
   async recoverCompletedJob(job) {

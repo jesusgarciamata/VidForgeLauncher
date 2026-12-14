@@ -117,6 +117,14 @@ Energy conserva su preset en inglés. Energy-german usa German, Fish Audio `s3-p
 
 El endpoint público recibe los campos del video en el objeto raíz. La captura `generationSettings` del ejemplo corresponde al estado registrado por VidForge. Con `customScript` se omite `videoLengthMinutes`.
 
+## Cancelación manual en VidForge
+
+Cuando canceles un job en VidForge, espera al siguiente control del launcher (cada cinco minutos). Cuando la fila muestre `Cancelado`, pulsa `Confirmar cancelación`. El launcher verifica de nuevo el job en VidForge y comprueba el registro de NocoDB. Conserva `Failed` y el `VidForgeJobId` original. El proyecto queda disponible y la cola sigue parada hasta que selecciones el proyecto y pulses `Iniciar`.
+
+Esto también funciona para cancelaciones guardadas antes de actualizar el launcher. Si falla la sincronización, el proyecto sigue detenido. Comprueba el mensaje del panel antes de volver a confirmar.
+
+Usa `Volver a generar` solo si quieres enviar de nuevo el video cancelado.
+
 ## Reintentos
 
 Si finalizas manualmente el mismo job en VidForge, pulsa `Verificar en VidForge` en su fila. En cuanto su API devuelva `completed`, el panel guardará `Done DD/MM` en NocoDB y podrás seleccionar de nuevo el proyecto y pulsar `Iniciar`.
