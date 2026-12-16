@@ -1,0 +1,45 @@
+# Coloca este archivo junto al Dockerfile del repositorio.
+# Configura las credenciales en Coolify. Usa una sola instancia por tabla.
+services:
+  vidforge-launcher:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      APP_PORT: "3000"
+      APP_TIMEZONE: "${APP_TIMEZONE:-America/Mexico_City}"
+      STATE_FILE: /app/data/state.json
+      COOKIE_SECURE: "true"
+      DASHBOARD_USERNAME: "${DASHBOARD_USERNAME:?}"
+      DASHBOARD_PASSWORD: "${DASHBOARD_PASSWORD:?}"
+      SESSION_SECRET: "${SESSION_SECRET:?}"
+      NOCODB_BASE_URL: http://nocodb:8080
+      NOCODB_API_TOKEN: "${NOCODB_API_TOKEN:?}"
+      NOCODB_API_VERSION: "${NOCODB_API_VERSION:-v2}"
+      NOCODB_BASE_ID: "${NOCODB_BASE_ID:-ppoykmwtf0y84pc}"
+      NOCODB_TABLE_ID: "${NOCODB_TABLE_ID:-ma5ngj90aoavswq}"
+      VIDFORGE_BASE_URL: http://vidforge:8000
+      VIDFORGE_API_KEY: "${VIDFORGE_API_KEY:?}"
+      POLL_INTERVAL_MS: "${POLL_INTERVAL_MS:-300000}"
+      HTTP_TIMEOUT_MS: "${HTTP_TIMEOUT_MS:-30000}"
+    expose:
+      - "3000"
+    volumes:
+      - vidforge-launcher-data:/app/data
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      gsus-media:
+        aliases:
+          - vidforge-launcher
+      gsus-nocodb: {}
+
+volumes:
+  vidforge-launcher-data:
+
+networks:
+  gsus-media:
+    external: true
+  gsus-nocodb:
+    external: true
