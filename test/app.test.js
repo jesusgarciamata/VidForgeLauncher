@@ -26,7 +26,13 @@ test("construye el payload Energy con los campos API y sin videoLengthMinutes", 
   assert.equal(payload.videoTitle, "Energy title");
   assert.equal(payload.customScript, "Complete script");
   assert.equal(payload.referenceThumbnailUrl, record["Thumb Reference URL"]);
-  assert.equal(payload.voice.provider, "inworldOfficial");
+  assert.equal(payload.language, "English");
+  assert.equal(payload.voice.method, "fishAudio");
+  assert.equal(payload.voice.provider, "fishAudio");
+  assert.equal(payload.voice.model, "s3-pro-free");
+  assert.equal(payload.voice.voiceId, "08c8788929b04e648b64830ca5b3d38f");
+  assert.equal(payload.voice.voiceSettings.textNormalization, true);
+  assert.equal("deliveryMode" in payload.voice.voiceSettings, false);
   assert.equal(payload.folderId, "1b57a0f5-1a6a-4191-9095-77e1a7814098");
   assert.equal("videoLengthMinutes" in payload, false);
   assert.equal("customScriptEnabled" in payload, false);
@@ -48,6 +54,7 @@ test("Energy-german envía el preset alemán y los datos de su propio registro",
   assert.equal(payload.referenceThumbnailUrl, german["Thumb Reference URL"]);
   assert.equal(payload.generateThumbnail, true);
   assert.equal(payload.folderId, "d6c904b8-d819-48e5-b8be-9be5804c5e74");
+  assert.equal(payload.voice.voiceId, "a20517d0d23048319e4ced960899187e");
   assert.equal(payload.voice.provider, "fishAudio");
   assert.equal(payload.voice.model, "s3-pro-free");
   assert.equal(payload.voice.voiceSettings.normalizeLoudness, true);

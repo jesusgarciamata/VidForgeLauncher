@@ -113,7 +113,9 @@ Las pruebas comprueban el payload, el filtro y actualización de NocoDB, el form
 
 ## Decisiones del payload
 
-Energy conserva su preset en inglés. Energy-german usa German, Fish Audio `s3-pro-free`, la carpeta `d6c904b8-d819-48e5-b8be-9be5804c5e74` y desactiva música, efectos y limpieza de voz. Si la referencia de miniatura está vacía en la tabla alemana, se envía como `null` y se hereda el ajuste de generación de VidForge.
+Ambos proyectos usan Fish Audio `s3-pro-free`. Energy usa la voz `08c8788929b04e648b64830ca5b3d38f` en inglés y Energy-german usa `a20517d0d23048319e4ced960899187e` en alemán.
+
+Energy-german usa la carpeta `d6c904b8-d819-48e5-b8be-9be5804c5e74` y desactiva música, efectos y limpieza de voz. Si la referencia de miniatura está vacía en la tabla alemana, se envía como `null` y se hereda el ajuste de generación de VidForge.
 
 El endpoint público recibe los campos del video en el objeto raíz. La captura `generationSettings` del ejemplo corresponde al estado registrado por VidForge. Con `customScript` se omite `videoLengthMinutes`.
 

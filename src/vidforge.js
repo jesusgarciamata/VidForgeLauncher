@@ -11,6 +11,24 @@ function recordFields(record) {
   return { videoTitle, customScript, referenceThumbnailUrl: referenceThumbnailUrl || null };
 }
 
+function fishAudioVoice(voiceId) {
+  return {
+    method: "fishAudio",
+    provider: "fishAudio",
+    voiceId,
+    model: "s3-pro-free",
+    voiceSettings: {
+      speed: 1,
+      volume: 1,
+      normalizeLoudness: true,
+      temperature: 0.7,
+      topP: 0.7,
+      textNormalization: true,
+    },
+    realismMode: "off",
+  };
+}
+
 export function buildEnergyPayload(record) {
   const fields = recordFields(record);
   if (!fields.referenceThumbnailUrl) {
@@ -21,18 +39,7 @@ export function buildEnergyPayload(record) {
     format: "Documentary",
     language: "English",
     ...fields,
-    voice: {
-      method: "inworld",
-      provider: "inworldOfficial",
-      voiceId: "Craig",
-      model: "inworld-tts-2",
-      customVoiceUrl: null,
-      voiceSettings: {
-        speed: 1,
-        deliveryMode: "BALANCED",
-        textNormalization: "ON",
-      },
-    },
+    voice: fishAudioVoice("08c8788929b04e648b64830ca5b3d38f"),
     referenceVideoUrl: null,
     cta: {
       enabled: false,
@@ -63,21 +70,7 @@ export function buildEnergyGermanPayload(record) {
     format: "Documentary",
     language: "German",
     ...fields,
-    voice: {
-      method: "fishAudio",
-      provider: "fishAudio",
-      voiceId: "a20517d0d23048319e4ced960899187e",
-      model: "s3-pro-free",
-      voiceSettings: {
-        speed: 1,
-        volume: 1,
-        normalizeLoudness: true,
-        temperature: 0.7,
-        topP: 0.7,
-        textNormalization: true,
-      },
-      realismMode: "off",
-    },
+    voice: fishAudioVoice("a20517d0d23048319e4ced960899187e"),
     aiAvatar: null,
     referenceVideoUrl: null,
     folderId: "d6c904b8-d819-48e5-b8be-9be5804c5e74",
