@@ -70,6 +70,7 @@ function createRow(project) {
     actions: element.querySelector(".project-actions"),
     confirmCancellation: element.querySelector(".confirm-cancellation"),
     check: element.querySelector(".check"),
+    discard: element.querySelector(".discard"),
     retry: element.querySelector(".retry"),
     pending: false,
     actionError: "",
@@ -85,6 +86,12 @@ function createRow(project) {
     }
   });
   row.check.addEventListener("click", () => recover(project.id, "check"));
+  row.discard.addEventListener("click", () => {
+    const { jobId, title, recordId } = row.project;
+    if (confirm(`¿Descartar «${title || jobId}» en ${project.name}?\n\nSi el registro #${recordId} sigue en Processing con este ID, quedará en Failed. Se conservarán los cambios manuales. La cola esperará a que pulses Iniciar.`)) {
+      recover(project.id, "discard", { jobId });
+    }
+  });
   row.retry.addEventListener("click", () => {
     const prompt = row.project.canConfirmCancellation
       ? "¿Quieres volver a generar el video cancelado? Esto puede crear otro job en VidForge."
@@ -103,6 +110,7 @@ function render(project) {
   row.project = project;
   const phase = project.phase || "idle";
   row.status.textContent = project.canConfirmCancellation ? "Cancelado" : phaseLabels[phase] || phase;
+  if (project.canDiscardJob) row.status.textContent = "Job no encontrado";
   row.status.className = `status status-${phase}`;
   row.title.textContent = project.title || "Sin trabajo activo";
   row.meta.textContent = project.jobId ? `Job: ${project.jobId}` : "";
@@ -119,6 +127,9 @@ function render(project) {
   row.check.classList.toggle("button-primary", !project.canConfirmCancellation);
   row.check.hidden = !project.jobId || project.recordId == null;
   row.check.disabled = project.busy || row.pending;
+  row.discard.hidden = !project.canDiscardJob;
+  row.discard.disabled = project.busy || row.pending;
+  row.retry.hidden = Boolean(project.canDiscardJob);
   row.retry.disabled = project.busy || row.pending;
   row.retry.textContent = project.canConfirmCancellation ? "Volver a generar" : "Reintentar";
   row.retry.setAttribute("aria-label", `${row.retry.textContent} ${project.name}`);

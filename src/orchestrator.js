@@ -57,8 +57,10 @@ export class ProjectOrchestrator {
 
   publicState() {
     const { halted, jobStatus, recordId, jobId } = this.state;
-    const canConfirmCancellation = halted && CANCELED_STATUSES.has(jobStatus) && recordId != null && Boolean(jobId);
-    return { ...this.state, busy: this.busy, canConfirmCancellation };
+    const hasStoppedJob = halted && recordId != null && Boolean(jobId);
+    const canConfirmCancellation = hasStoppedJob && CANCELED_STATUSES.has(jobStatus);
+    const canDiscardJob = hasStoppedJob && this.state.stopReason === "missing" && jobStatus === "missing";
+    return { ...this.state, busy: this.busy, canConfirmCancellation, canDiscardJob };
   }
 
   async persist(state = this.state) {
@@ -239,11 +241,34 @@ export class ProjectOrchestrator {
     }, delayMs);
   }
 
+  // Solo un 404 explícito al consultar este job permite ofrecer el descarte.
+  async readTrackedJob() {
+    let job;
+    try {
+      job = await this.vidforge.getJob(this.state.jobId);
+    } catch (error) {
+      if (error.status !== 404 || !/^job not found\.?$/i.test(String(error.body?.error || "").trim())) {
+        throw error;
+      }
+      if (!this.publicState().canDiscardJob) {
+        this.state.jobStatus = "missing";
+        this.state.lastCheckedAt = isoNow();
+        await this.halt("VidForge no encuentra este job. Si lo eliminaste, puedes descartarlo para liberar el proyecto.", "missing");
+      }
+      return null;
+    }
+    if (!job || (job.id != null && job.id !== this.state.jobId)) {
+      throw new ApiError("VidForge devolvió una respuesta inválida para el job solicitado", { code: "invalid_job" });
+    }
+    return job;
+  }
+
   async poll() {
     if (this.busy || !this.state.queueActive || this.state.halted || !this.state.jobId) return;
     this.busy = true;
     try {
-      const job = await this.vidforge.getJob(this.state.jobId);
+      const job = await this.readTrackedJob();
+      if (!job) return;
       const status = jobStatus(job);
       this.state.lastCheckedAt = isoNow();
       this.state.nextCheckAt = null;
@@ -322,6 +347,36 @@ export class ProjectOrchestrator {
     }
   }
 
+  async discardMissingJob(jobId) {
+    if (this.busy || this.state.queueActive || !this.publicState().canDiscardJob || jobId !== this.state.jobId) {
+      throw new ApiError("No hay un job pendiente de descarte con ese identificador. Actualiza el panel.", {
+        status: 409, code: "no_missing_job",
+      });
+    }
+    this.busy = true;
+    try {
+      const job = await this.readTrackedJob();
+      if (job) {
+        await this.recordHaltedStatus(jobStatus(job));
+        throw new ApiError("El job vuelve a estar disponible. Pulsa Verificar en VidForge.", {
+          status: 409, code: "job_exists",
+        });
+      }
+      // Conserva las correcciones manuales. Solo libera un Processing del mismo job.
+      const record = await this.nocodb.recordById(this.state.recordId);
+      if (record?.Status === "Processing" && String(record.VidForgeJobId || "").trim() === jobId) {
+        await this.nocodb.updateRecord(this.state.recordId, { Status: "Failed" });
+      }
+      const message = record?.Status === "Ready"
+        ? "El registro está en Ready en NocoDB. Si pulsas Iniciar, puede volver a enviarse."
+        : "Selecciona el proyecto y pulsa Iniciar cuando quieras continuar.";
+      await this.finishQueue(`Job descartado. ${message}`, { lastCheckedAt: isoNow() });
+    } finally {
+      this.busy = false;
+    }
+    return this.publicState();
+  }
+
   async confirmCancellation(jobId) {
     if (this.busy || this.state.queueActive || !this.publicState().canConfirmCancellation || jobId !== this.state.jobId) {
       throw new ApiError("No hay una cancelación pendiente para ese job. Actualiza el panel.", {
@@ -330,17 +385,19 @@ export class ProjectOrchestrator {
     }
     this.busy = true;
     try {
-      const job = await this.vidforge.getJob(jobId);
-      if (job?.id !== jobId || !CANCELED_STATUSES.has(jobStatus(job))) {
-        throw new ApiError("VidForge no confirma la cancelación de ese job. Pulsa Verificar en VidForge.", {
-          status: 409, code: "cancellation_unconfirmed",
-        });
+      const job = await this.readTrackedJob();
+      if (job) {
+        if (job.id !== jobId || !CANCELED_STATUSES.has(jobStatus(job))) {
+          throw new ApiError("VidForge no confirma la cancelación de ese job. Pulsa Verificar en VidForge.", {
+            status: 409, code: "cancellation_unconfirmed",
+          });
+        }
+        await this.syncCanceledRecord();
+        await this.finishQueue(
+          "Cancelación confirmada. Selecciona el proyecto y pulsa Iniciar cuando quieras continuar.",
+          { lastCheckedAt: isoNow() },
+        );
       }
-      await this.syncCanceledRecord();
-      await this.finishQueue(
-        "Cancelación confirmada. Selecciona el proyecto y pulsa Iniciar cuando quieras continuar.",
-        { lastCheckedAt: isoNow() },
-      );
     } finally {
       this.busy = false;
     }
@@ -360,6 +417,16 @@ export class ProjectOrchestrator {
     );
   }
 
+  async recordHaltedStatus(status) {
+    if (this.state.stopReason === "missing") {
+      this.state.stopReason = FAILED_STATUSES.has(status) ? "terminal" : "operational";
+    }
+    this.state.lastCheckedAt = isoNow();
+    this.state.jobStatus = status || "unknown";
+    this.state.error = `VidForge reporta ${status || "un estado desconocido"}. La cola sigue detenida.`;
+    await this.persist();
+  }
+
   async checkHaltedJob() {
     if (this.busy || this.state.queueActive) {
       throw new ApiError(`${this.name} ya está en ejecución`, { status: 409, code: "already_running" });
@@ -370,15 +437,12 @@ export class ProjectOrchestrator {
 
     this.busy = true;
     try {
-      const job = await this.vidforge.getJob(this.state.jobId);
+      const job = await this.readTrackedJob();
       const status = jobStatus(job);
-      this.state.lastCheckedAt = isoNow();
       if (status === "completed") {
         await this.recoverCompletedJob(job);
-      } else {
-        this.state.jobStatus = status || "unknown";
-        this.state.error = `VidForge reporta ${status || "un estado desconocido"}. La cola sigue detenida.`;
-        await this.persist();
+      } else if (job) {
+        await this.recordHaltedStatus(status);
       }
     } finally {
       this.busy = false;
@@ -396,7 +460,11 @@ export class ProjectOrchestrator {
 
     this.busy = true;
     try {
-      const job = this.state.jobId ? await this.vidforge.getJob(this.state.jobId) : null;
+      if (this.publicState().canDiscardJob) {
+        throw new ApiError("Verifica o descarta el job antes de reintentar.", { status: 409, code: "missing_job" });
+      }
+      const job = this.state.jobId ? await this.readTrackedJob() : null;
+      if (this.state.jobId && !job) return this.publicState();
       const status = jobStatus(job);
       if (status === "completed") {
         await this.recoverCompletedJob(job);

@@ -188,7 +188,7 @@ async function handler(request, response) {
       return json(response, 202, { projects: started, errors });
     }
 
-    const action = /^\/api\/projects\/([a-z0-9-]+)\/(check|retry|confirm-cancellation)$/.exec(url.pathname);
+    const action = /^\/api\/projects\/([a-z0-9-]+)\/(check|retry|confirm-cancellation|discard)$/.exec(url.pathname);
     if (request.method === "POST" && action) {
       rejectCrossSite(request);
       const body = await jsonBody(request);
@@ -200,6 +200,9 @@ async function handler(request, response) {
       }
       if (operation === "confirm-cancellation") {
         return json(response, 200, { project: await project.confirmCancellation(body?.jobId) });
+      }
+      if (operation === "discard") {
+        return json(response, 200, { project: await project.discardMissingJob(body?.jobId) });
       }
       await project.retry();
       return json(response, 202, { project: project.publicState() });

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { ApiError } from "../src/api-error.js";
 import { buildEnergyPayload, buildEnergyGermanPayload } from "../src/vidforge.js";
 import { NocoDbClient } from "../src/nocodb.js";
 import { ProjectOrchestrator, completionStatus } from "../src/orchestrator.js";
@@ -194,6 +195,109 @@ function cancellationFixture(status = "canceled") {
   const spawn = () => new ProjectOrchestrator({ nocodb, vidforge, store, pollIntervalMs: 300_000 });
   return { records, created, store, nocodb, vidforge, spawn };
 }
+
+async function missingJobFixture() {
+  const fixture = cancellationFixture("failed");
+  const { store, records, vidforge, spawn } = fixture;
+  Object.assign(records[0], { Status: "Failed", VidForgeJobId: "old" });
+  await store.save({ version: 1, project: {
+    id: "energy", phase: "halted", halted: true, stopReason: "terminal",
+    recordId: 7, jobId: "old", jobStatus: "failed",
+  } });
+  vidforge.getJob = async (id) => {
+    assert.equal(id, "old");
+    throw new ApiError("HTTP 404", { status: 404, body: { error: "Job not found" } });
+  };
+  const project = spawn();
+  await project.init();
+  return { ...fixture, project };
+}
+
+for (const action of ["checkHaltedJob", "retry"]) {
+  test(`${action} detecta un job eliminado y permite descartarlo sin avanzar tras un reinicio`, async (t) => {
+    const { project, records, created, spawn, store } = await missingJobFixture();
+    await assert.rejects(project.discardMissingJob("old"), { code: "no_missing_job" });
+    await project[action]();
+    assert.equal(project.publicState().canDiscardJob, true);
+    await assert.rejects(project.start(), { code: "project_halted" });
+    await assert.rejects(project.retry(), { code: "missing_job" });
+    const restored = spawn();
+    t.after(() => restored.shutdown());
+    await restored.init();
+    await assert.rejects(restored.discardMissingJob("otro"), { code: "no_missing_job" });
+    const result = await restored.discardMissingJob("old");
+    assert.equal(result.phase, "idle");
+    assert.equal(result.busy, false);
+    assert.equal(result.queueActive, false);
+    assert.equal(result.canDiscardJob, false);
+    assert.equal((await store.load()).project.halted, false);
+    assert.equal(records[0].Status, "Failed");
+    assert.equal(records[0].VidForgeJobId, "old");
+    assert.equal(records[1].Status, "Ready");
+    assert.deepEqual(created, []);
+    await assert.rejects(restored.discardMissingJob("old"), { code: "no_missing_job" });
+    await restored.start();
+    await waitFor(() => restored.state.phase === "monitoring");
+    assert.deepEqual(created, [8]);
+  });
+}
+
+test("el monitoreo detiene la cola ante un job eliminado y el descarte sincroniza Processing", async (t) => {
+  const { spawn, records, created, vidforge, nocodb } = cancellationFixture();
+  const project = spawn();
+  t.after(() => project.shutdown());
+  await project.start();
+  await waitFor(() => project.state.phase === "monitoring");
+  vidforge.getJob = async () => {
+    throw new ApiError("HTTP 404", { status: 404, body: { error: "Job not found" } });
+  };
+  await project.poll();
+  assert.equal(project.timer, null);
+  assert.equal(project.publicState().canDiscardJob, true);
+  assert.equal(records[0].Status, "Processing");
+  const update = nocodb.updateRecord;
+  nocodb.updateRecord = async () => { throw new Error("NocoDB no disponible"); };
+  await assert.rejects(project.discardMissingJob("job-1"), /NocoDB no disponible/);
+  assert.equal(project.state.halted, true);
+  nocodb.updateRecord = update;
+  await project.discardMissingJob("job-1");
+  assert.equal(records[0].Status, "Failed");
+  assert.equal(records[0].VidForgeJobId, "job-1");
+  assert.deepEqual(created, [7]);
+});
+
+test("un 404 genérico, un fallo de red o un job que reapareció impiden el descarte", async () => {
+  const { project, vidforge, nocodb } = await missingJobFixture();
+  nocodb.recordById = async () => assert.fail("No se debe tocar NocoDB");
+  const missing = vidforge.getJob;
+  for (const status of [404, 403, 500, 0]) {
+    vidforge.getJob = async () => { throw new ApiError("Error", { status, body: { error: "Not Found" } }); };
+    await assert.rejects(project.checkHaltedJob(), { status });
+    assert.equal(project.publicState().canDiscardJob, false);
+  }
+  vidforge.getJob = missing;
+  await project.checkHaltedJob();
+  vidforge.getJob = async () => { throw new ApiError("Error de red"); };
+  await assert.rejects(project.discardMissingJob("old"), /Error de red/);
+  vidforge.getJob = async (id) => ({ id, status: "running" });
+  await assert.rejects(project.discardMissingJob("old"), { code: "job_exists" });
+  assert.equal(project.publicState().canDiscardJob, false);
+  assert.equal(project.state.halted, true);
+});
+
+test("descartar respeta cambios manuales en NocoDB y registros eliminados", async () => {
+  for (const changes of [{ Status: "Done 15/11" }, { Status: "Ready" }, { Status: "Processing", VidForgeJobId: "otro" }, null]) {
+    const { project, records, created } = await missingJobFixture();
+    if (changes) Object.assign(records[0], changes);
+    else records.shift();
+    const before = structuredClone(records);
+    await project.checkHaltedJob();
+    await project.discardMissingJob("old");
+    assert.deepEqual(records, before);
+    assert.equal(project.state.phase, "idle");
+    assert.deepEqual(created, []);
+  }
+});
 
 for (const status of ["canceled", "cancelled"]) {
   test(`${status} detiene la cola y la confirmación solo habilita Iniciar, incluso tras reiniciar`, async (t) => {

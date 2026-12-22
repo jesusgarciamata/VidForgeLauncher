@@ -127,6 +127,14 @@ Esto también funciona para cancelaciones guardadas antes de actualizar el launc
 
 Usa `Volver a generar` solo si quieres enviar de nuevo el video cancelado.
 
+## Job eliminado manualmente en VidForge
+
+Si el proyecto ya está detenido, pulsa `Verificar en VidForge`. Cuando VidForge responda `404 Job not found` al consultar ese ID, aparecerá `Descartar job`. También se detecta durante el monitoreo o al reintentar. El proyecto permanece detenido hasta que confirmes el descarte.
+
+Al confirmar, el launcher vuelve a consultar el mismo ID. Si sigue ausente, libera el proyecto sin crear ni borrar videos. En NocoDB conserva el identificador y solo pasa de `Processing` a `Failed` si el registro todavía apunta al job eliminado. Respeta los demás estados y los registros eliminados o reasignados.
+
+Para continuar, selecciona el proyecto y pulsa `Iniciar`. Si cambiaste el registro manualmente a `Ready`, podrá volver a enviarse según el orden de `Id`.
+
 ## Reintentos
 
 Si finalizas manualmente el mismo job en VidForge, pulsa `Verificar en VidForge` en su fila. En cuanto su API devuelva `completed`, el panel guardará `Done DD/MM` en NocoDB y podrás seleccionar de nuevo el proyecto y pulsar `Iniciar`.
