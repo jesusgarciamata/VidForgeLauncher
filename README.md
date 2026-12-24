@@ -57,6 +57,8 @@ Variables principales:
 | `NOCODB_TABLE_ID` | `ma5ngj90aoavswq` |
 | `VIDFORGE_BASE_URL` | URL base de VidForge |
 | `VIDFORGE_API_KEY` | Clave Bearer `vf_live_` |
+| `WEBHOOK_USERNAME` | Usuario de Basic Auth del webhook de Energy en n8n |
+| `WEBHOOK_PASSWORD` | Contraseña de Basic Auth del webhook de Energy en n8n |
 | `POLL_INTERVAL_MS` | `300000`, equivalente a cinco minutos |
 | `COOKIE_SECURE` | Debe ser `true` cuando el navegador usa HTTPS |
 
@@ -75,6 +77,14 @@ COOKIE_SECURE=true
 ```
 
 Para una prueba local por HTTP, usa temporalmente `COOKIE_SECURE=false`. No lo mantengas así en producción.
+
+## Webhook de Energy
+
+Configura `WEBHOOK_USERNAME` y `WEBHOOK_PASSWORD` en el entorno del servicio antes de desplegar. Ambas variables son obligatorias al arrancar. En Coolify, guarda los valores en las variables del servicio y vuelve a desplegar VidForgeLauncher.
+
+En cada creación de Energy, el launcher guarda el nuevo `jobId` devuelto por VidForge y lanza un `GET` con Basic Auth, sin parámetros ni cuerpo, al webhook definido en `src/energy-webhook.js`. Puede llegar a n8n antes de que NocoDB muestre `Processing`. También se envía cuando VidForge acepta un job en cola o el launcher toma automáticamente otro registro. Energy-german, las consultas de estado y la reanudación del mismo ID quedan excluidos.
+
+El aviso se intenta una vez en segundo plano, con un límite de 10 segundos. Consulta los logs del contenedor para ver el resultado del webhook. Un fallo de n8n no detiene el video ni causa reintentos. Si el contenedor se apaga durante el envío, el aviso puede perderse.
 
 ## Inicio con Docker
 

@@ -22,11 +22,12 @@ function jobStatus(job) {
 }
 
 export class ProjectOrchestrator {
-  constructor({ id = "energy", name = "Energy", nocodb, vidforge, store, pollIntervalMs, timezone }) {
+  constructor({ id = "energy", name = "Energy", nocodb, vidforge, store, pollIntervalMs, timezone, onJobCreated }) {
     this.id = id;
     this.name = name;
     this.nocodb = nocodb;
     this.vidforge = vidforge;
+    this.onJobCreated = onJobCreated;
     this.store = store;
     this.pollIntervalMs = pollIntervalMs;
     this.timezone = timezone;
@@ -212,6 +213,8 @@ export class ProjectOrchestrator {
       this.state.message = "VidForge aceptó el job. Actualizando NocoDB";
       await this.persist();
 
+      // Solo al crear un job nuevo. La recuperación de "syncing" no repite el aviso.
+      if (this.onJobCreated) void this.notifyJobCreated(created.jobId);
       await this.nocodb.updateRecord(record.Id, {
         Status: "Processing",
         VidForgeJobId: created.jobId,
@@ -225,6 +228,21 @@ export class ProjectOrchestrator {
       await this.halt(error.message, "operational");
     } finally {
       this.busy = false;
+    }
+  }
+
+  async notifyJobCreated(jobId) {
+    const label = `[${this.name}] Webhook n8n para job ${jobId}`;
+    try {
+      const status = await this.onJobCreated();
+      if (status >= 200 && status < 300) {
+        console.log(`${label} recibió HTTP ${status}`);
+      } else {
+        console.warn(`${label} falló con HTTP ${status}`);
+      }
+    } catch (error) {
+      const reason = error?.name === "TimeoutError" ? "tiempo de espera agotado" : "error de conexión";
+      console.warn(`${label} falló por ${reason}`);
     }
   }
 

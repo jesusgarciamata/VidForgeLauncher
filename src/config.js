@@ -58,6 +58,10 @@ export function loadConfig() {
     throw new Error("SESSION_SECRET debe tener al menos 32 caracteres");
   }
 
+  const webhookUsername = required("WEBHOOK_USERNAME");
+  if (webhookUsername.includes(":")) throw new Error("WEBHOOK_USERNAME no admite dos puntos");
+  required("WEBHOOK_PASSWORD");
+
   return {
     port: positiveInteger("APP_PORT", 3000),
     timezone: process.env.APP_TIMEZONE?.trim() || "America/Mexico_City",
@@ -80,6 +84,10 @@ export function loadConfig() {
     vidforge: {
       baseUrl: baseUrl("VIDFORGE_BASE_URL"),
       apiKey: required("VIDFORGE_API_KEY"),
+    },
+    webhook: {
+      username: webhookUsername,
+      password: process.env.WEBHOOK_PASSWORD,
     },
   };
 }

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ApiError } from "../src/api-error.js";
+import { notifyEnergyJob } from "../src/energy-webhook.js";
 import { buildEnergyPayload, buildEnergyGermanPayload } from "../src/vidforge.js";
 import { NocoDbClient } from "../src/nocodb.js";
 import { ProjectOrchestrator, completionStatus } from "../src/orchestrator.js";
@@ -179,6 +180,78 @@ function fakeNoco(records) {
     },
   };
 }
+
+test("Energy usa GET sin parámetros ni cuerpo y Basic Auth para n8n", async (t) => {
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push({ url, options });
+    return new Response(null, { status: 204 });
+  });
+  const status = await notifyEnergyJob({ username: "demo", password: "clave:con espacios" });
+  assert.equal(status, 204);
+  assert.equal(calls.length, 1);
+  const [{ url, options }] = calls;
+  assert.equal(url, "https://n8n.n8ngsus.uk/webhook/1391c625-0406-4caf-b0f7-9f2ea9ae402c");
+  assert.equal(options.method, "GET");
+  assert.equal(options.body, undefined);
+  assert.equal(options.redirect, "error");
+  assert.equal(options.headers.Authorization, "Basic " + Buffer.from("demo:clave:con espacios").toString("base64"));
+});
+
+test("cada nueva alta avisa tras guardar el ID, sin bloquear la cola aunque n8n tarde o falle", async (t) => {
+  const { records, created, store, nocodb, vidforge } = cancellationFixture("completed");
+  const warnings = [];
+  t.mock.method(console, "warn", (message) => warnings.push(message));
+  const calls = [];
+  const pending = Promise.withResolvers();
+  const project = new ProjectOrchestrator({
+    store, nocodb, vidforge, pollIntervalMs: 300_000, timezone: "America/Mexico_City",
+    async onJobCreated() {
+      const saved = await store.load();
+      calls.push(saved.project.jobId);
+      if (calls.length === 1) return pending.promise;
+      throw new Error("detalle privado");
+    },
+  });
+  t.after(() => project.shutdown());
+  await project.start();
+  await waitFor(() => project.state.phase === "monitoring");
+  assert.deepEqual(calls, ["job-1"]);
+  assert.equal(records[0].Status, "Processing");
+  pending.resolve(401);
+  await project.poll();
+  await waitFor(() => project.state.phase === "monitoring" && warnings.length === 2);
+  assert.deepEqual(calls, ["job-1", "job-2"]);
+  assert.deepEqual(created, [7, 8]);
+  assert.match(warnings[0], /HTTP 401/);
+  assert.doesNotMatch(warnings[1], /detalle privado/);
+  assert.equal(records[1].Status, "Processing");
+  assert.equal(project.state.halted, false);
+});
+
+test("sin aviso al fallar la creación o recuperar un job tras reinicio", async (t) => {
+  for (const phase of ["starting", "syncing", "monitoring"]) {
+    const { store, nocodb, vidforge, records } = cancellationFixture();
+    const calls = [];
+    const project = new ProjectOrchestrator({
+      store, nocodb, vidforge, pollIntervalMs: 300_000,
+      async onJobCreated() { calls.push(true); return 200; },
+    });
+    t.after(() => project.shutdown());
+    if (phase === "starting") {
+      vidforge.createJob = async () => { throw new Error("VidForge rechazó el envío"); };
+      await project.start();
+      await waitFor(() => project.state.halted);
+      assert.equal(records[0].Status, "Failed");
+    } else {
+      await store.save({ project: { id: "energy", phase, queueActive: true, recordId: 7, jobId: "old" } });
+      await project.init();
+      await waitFor(() => project.timer);
+      assert.equal(project.state.jobId, "old");
+    }
+    assert.deepEqual(calls, []);
+  }
+});
 
 function cancellationFixture(status = "canceled") {
   const records = [{ ...record }, { ...record, Id: 8, Title: "Second" }];

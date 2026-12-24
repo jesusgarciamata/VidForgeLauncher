@@ -9,6 +9,7 @@ import { NocoDbClient } from "./nocodb.js";
 import { VidForgeClient, buildEnergyPayload, buildEnergyGermanPayload } from "./vidforge.js";
 import { StateStore } from "./state-store.js";
 import { ProjectOrchestrator } from "./orchestrator.js";
+import { notifyEnergyJob } from "./energy-webhook.js";
 
 const config = loadConfig();
 const auth = createAuth(config);
@@ -22,6 +23,7 @@ const projectSettings = [
     tableId: config.nocodb.tableId,
     stateFile: config.stateFile,
     buildPayload: buildEnergyPayload,
+    onJobCreated: () => notifyEnergyJob(config.webhook),
   },
   {
     id: "energy-german",
@@ -36,11 +38,12 @@ if (new Set(projectSettings.map(({ tableId }) => tableId)).size !== projectSetti
   throw new Error("Cada proyecto debe usar una tabla NocoDB distinta. Revisa NOCODB_TABLE_ID.");
 }
 
-const projects = new Map(projectSettings.map(({ id, name, tableId, stateFile, buildPayload }) => [
+const projects = new Map(projectSettings.map(({ id, name, tableId, stateFile, buildPayload, onJobCreated }) => [
   id,
   new ProjectOrchestrator({
     id,
     name,
+    onJobCreated,
     nocodb: new NocoDbClient({ ...config.nocodb, tableId, timeoutMs: config.httpTimeoutMs }),
     vidforge: new VidForgeClient({ ...config.vidforge, timeoutMs: config.httpTimeoutMs }, buildPayload),
     store: new StateStore(stateFile),
