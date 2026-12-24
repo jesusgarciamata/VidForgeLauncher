@@ -4,8 +4,8 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>VidForgeLauncher</title>
-    <link rel="stylesheet" href="/styles.css?v=3">
-    <script src="/app.js?v=5" defer></script>
+    <link rel="stylesheet" href="/styles.css?v=4">
+    <script src="/app.js?v=6" defer></script>
   </head>
   <body>
     <header class="topbar">
@@ -23,7 +23,7 @@
         <div class="panel-heading">
           <div>
             <h2 id="projects-title">Proyectos</h2>
-            <p>Selecciona los proyectos que quieras iniciar.</p>
+            <p id="delay-help">Elige de 0 a 168 horas para el primer job de cada proyecto. Con 0 se envía sin programar.</p>
           </div>
           <span id="connection" class="connection">Actualizando</span>
         </div>
@@ -34,6 +34,7 @@
               <tr>
                 <th class="select-column"><span class="sr-only">Seleccionar</span></th>
                 <th>Proyecto</th>
+                <th>Iniciar en</th>
                 <th>Estado</th>
                 <th>Trabajo actual</th>
               </tr>
@@ -54,6 +55,18 @@
       <tr>
         <td class="select-column"><input type="checkbox"></td>
         <th scope="row" class="project-name"></th>
+        <td class="delay-cell">
+          <div class="delay-controls">
+            <div class="stepper">
+              <button class="decrease" type="button" disabled>−</button>
+              <input class="delay-hours" type="number" inputmode="numeric" min="0" max="168" step="1"
+                     value="0" required aria-describedby="delay-help">
+              <button class="increase" type="button">+</button>
+            </div>
+            <span class="delay-unit">horas</span>
+          </div>
+          <span class="delay-summary" hidden></span>
+        </td>
         <td><span class="status"></span></td>
         <td>
           <div class="job-title"></div>

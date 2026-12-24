@@ -96,6 +96,40 @@ th, td { padding: 16px 18px; text-align: left; border-bottom: 1px solid var(--li
 th { color: var(--muted); background: #fafcfb; font-size: 0.74rem; letter-spacing: 0.04em; text-transform: uppercase; }
 .select-column { width: 56px; text-align: center; }
 input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--green); }
+.delay-cell { width: 205px; }
+.delay-controls:not([hidden]) { display: flex; align-items: center; gap: 9px; }
+.stepper {
+  display: inline-flex;
+  border: 1px solid #bdcbc4;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.stepper:focus-within { outline: 3px solid #cce8dc; border-color: var(--green); }
+.stepper button {
+  width: 36px;
+  height: 38px;
+  border: 0;
+  color: var(--green-dark);
+  background: #f3f7f4;
+  font-size: 1.2rem;
+  cursor: pointer;
+}
+.stepper button:disabled { color: #a6b6ad; cursor: default; }
+.stepper button:hover:enabled { background: var(--green-soft); }
+.stepper button:focus-visible { outline: 2px solid var(--green); outline-offset: -3px; }
+.delay-hours {
+  width: 50px;
+  appearance: textfield;
+  text-align: center;
+  color: var(--ink);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  border: 0;
+  border-inline: 1px solid var(--line);
+}
+.delay-hours::-webkit-inner-spin-button, .delay-hours::-webkit-outer-spin-button { appearance: none; margin: 0; }
+.delay-hours:invalid { background: var(--red-soft); }
+.delay-unit, .delay-summary { color: var(--muted); font-size: 0.875rem; }
 .job-title { min-width: 220px; font-size: 0.92rem; }
 .job-meta { margin-top: 3px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.72rem; }
 
@@ -116,6 +150,7 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--green); 
   background: var(--green-soft);
 }
 .status-halted { color: var(--red); background: var(--red-soft); }
+.status-scheduled { color: var(--amber); background: var(--amber-soft); }
 
 .project-name { color: var(--ink); background: transparent; font-size: 1rem; text-transform: none; }
 .project-message, details { margin-top: 7px; color: var(--muted); font-size: 0.875rem; }
@@ -151,11 +186,32 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--green); 
 .login-card .error { margin: 0 0 16px; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; }
 
+@media (max-width: 900px) {
+  table, tbody { display: block; }
+  thead { display: none; }
+  tbody tr {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    align-items: center;
+    gap: 14px 10px;
+    padding: 18px;
+    border-bottom: 1px solid var(--line);
+  }
+  tbody th, tbody td { padding: 0; border: 0; }
+  tbody .select-column { width: auto; }
+  .project-name { overflow-wrap: anywhere; }
+  .delay-cell { grid-row: 2; grid-column: 1 / -1; display: flex; align-items: center; width: auto; gap: 12px; }
+  .delay-cell::before { content: "Iniciar en"; font-size: 0.875rem; color: var(--muted); }
+  tbody td:last-child { grid-column: 1 / -1; min-width: 0; overflow-wrap: anywhere; }
+  .job-title { min-width: 0; }
+}
+
 @media (max-width: 680px) {
   .topbar { padding: 18px 20px; }
   .shell { width: min(100% - 20px, 1120px); margin: 18px auto; }
   .panel-heading { align-items: flex-start; padding: 18px; }
-  th, td { padding: 14px 12px; }
+  .topbar { flex-wrap: wrap; gap: 12px; }
+  .panel-heading { flex-wrap: wrap; gap: 10px; }
   .error { margin-inline: 18px; }
   .actions { padding: 18px; }
 }

@@ -56,10 +56,23 @@ function showError(message) {
   errorBox.textContent = message;
 }
 
+function updateStepper(row) {
+  const hours = row.hours.valueAsNumber;
+  row.decrease.disabled = starting || !(hours > 0);
+  row.increase.disabled = starting || hours >= Number(row.hours.max);
+  row.unit.textContent = hours === 1 ? "hora" : "horas";
+}
+
 function createRow(project) {
   const element = template.content.firstElementChild.cloneNode(true);
   const row = {
-    checkbox: element.querySelector("input"),
+    checkbox: element.querySelector('input[type="checkbox"]'),
+    controls: element.querySelector(".delay-controls"),
+    hours: element.querySelector(".delay-hours"),
+    decrease: element.querySelector(".decrease"),
+    increase: element.querySelector(".increase"),
+    unit: element.querySelector(".delay-unit"),
+    summary: element.querySelector(".delay-summary"),
     status: element.querySelector(".status"),
     title: element.querySelector(".job-title"),
     meta: element.querySelector(".job-meta"),
@@ -78,6 +91,18 @@ function createRow(project) {
   element.querySelector(".project-name").textContent = project.name;
   row.checkbox.setAttribute("aria-label", `Seleccionar ${project.name}`);
   row.checkbox.addEventListener("change", updateStartButton);
+  row.hours.setAttribute("aria-label", `Horas de desfase de ${project.name}`);
+  row.decrease.setAttribute("aria-label", `Restar una hora a ${project.name}`);
+  row.increase.setAttribute("aria-label", `Sumar una hora a ${project.name}`);
+  row.hours.addEventListener("input", () => updateStepper(row));
+  row.decrease.addEventListener("click", () => {
+    row.hours.stepDown();
+    updateStepper(row);
+  });
+  row.increase.addEventListener("click", () => {
+    row.hours.stepUp();
+    updateStepper(row);
+  });
   row.check.setAttribute("aria-label", `Verificar ${project.name} en VidForge`);
   row.confirmCancellation.addEventListener("click", () => {
     const { jobId, title } = row.project;
@@ -109,9 +134,14 @@ function render(project) {
   const row = rows.get(project.id) || createRow(project);
   row.project = project;
   const phase = project.phase || "idle";
+  const scheduled = phase === "monitoring" && project.jobStatus === "queued"
+    && Date.parse(project.scheduledStartAt) > Date.now();
   row.status.textContent = project.canConfirmCancellation ? "Cancelado" : phaseLabels[phase] || phase;
+  if (phase === "monitoring" && project.jobStatus === "queued") {
+    row.status.textContent = scheduled ? "Programado" : "En cola";
+  }
   if (project.canDiscardJob) row.status.textContent = "Job no encontrado";
-  row.status.className = `status status-${phase}`;
+  row.status.className = `status status-${scheduled ? "scheduled" : phase}`;
   row.title.textContent = project.title || "Sin trabajo activo";
   row.meta.textContent = project.jobId ? `Job: ${project.jobId}` : "";
   row.message.textContent = project.message || "";
@@ -119,8 +149,17 @@ function render(project) {
   row.error.hidden = !row.error.textContent;
   row.lastCheck.textContent = `Última: ${formatDate(project.lastCheckedAt, "sin registro")}`;
   row.nextCheck.textContent = `Próxima: ${formatDate(project.nextCheckAt, "sin programar")}`;
-  row.checkbox.disabled = project.queueActive || project.busy || project.halted;
-  if (row.checkbox.disabled) row.checkbox.checked = false;
+  const locked = project.queueActive || project.busy || project.halted;
+  if (locked) {
+    row.checkbox.checked = false;
+    row.hours.value = "0";
+  }
+  row.checkbox.disabled = locked || starting;
+  row.controls.hidden = locked;
+  row.hours.disabled = locked || starting;
+  row.summary.hidden = !locked;
+  row.summary.textContent = scheduled ? formatDate(project.scheduledStartAt, "") : "Sin programar";
+  updateStepper(row);
   row.actions.hidden = !project.halted;
   row.confirmCancellation.hidden = !project.canConfirmCancellation;
   row.confirmCancellation.disabled = project.busy || row.pending;
@@ -155,18 +194,26 @@ async function refresh() {
 start.addEventListener("click", async () => {
   const projectIds = selectedIds();
   if (!projectIds.length || starting) return;
+  const delayHours = {};
+  for (const id of projectIds) {
+    const { hours } = rows.get(id);
+    if (!hours.reportValidity()) return;
+    delayHours[id] = hours.valueAsNumber;
+  }
   starting = true;
+  rows.forEach((row) => render(row.project));
   revision++;
   updateStartButton();
   showError("");
   try {
-    const result = await api("/api/projects/start", { projectIds });
+    const result = await api("/api/projects/start", { projectIds, delayHours });
     result.projects.forEach(render);
     showError(result.errors.map(({ id, message }) => `${rows.get(id).project.name}: ${message}`).join(" · "));
   } catch (error) {
     showError(error.message);
   } finally {
     starting = false;
+    rows.forEach((row) => render(row.project));
     revision++;
     updateStartButton();
     await refresh();

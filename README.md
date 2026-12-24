@@ -4,7 +4,7 @@ Dashboard web mínimo para crear jobs de VidForge a partir de registros de NocoD
 
 ## Flujo implementado
 
-1. El usuario inicia sesión, selecciona `Energy`, `Energy-german` o ambos, y pulsa `Iniciar`.
+1. El usuario selecciona los proyectos, ajusta las horas de cada fila en `Iniciar en` y pulsa `Iniciar`.
 2. La aplicación busca el primer registro con `Status = Ready`, ordenado por `Id` ascendente.
 3. Construye el payload de VidForge usando:
    - `Title` como `videoTitle`.
@@ -19,6 +19,23 @@ Dashboard web mínimo para crear jobs de VidForge a partir de registros de NocoD
 8. Si el estado es `failed` o `canceled`, guarda `Status = Failed`, detiene la cola y no procesa el siguiente registro.
 
 El estado operativo se guarda en `/app/data/state.json`, dentro del volumen Docker administrado `vidforge-launcher-data`. Si el contenedor se reinicia durante un job, la aplicación recupera el `VidForgeJobId` y continúa vigilándolo. No guarda claves en ese archivo.
+
+## Inicio diferido
+
+El control de cada proyecto empieza en 0. Acepta horas enteras de 0 a 168 (7 días). Con 0, el launcher omite `startAt`. Con un valor mayor, calcula la hora desde la recepción de la solicitud y envía `startAt` en UTC al crear el primer job en VidForge. El panel muestra `Programado` y la fecha confirmada por VidForge en la zona horaria del navegador.
+
+El desfase se aplica una sola vez por proyecto y por pulsación de `Iniciar`. Los siguientes registros se envían en cuanto termine el anterior. Si hay un job en `Processing`, se reanuda su seguimiento sin cambiar su programación. Diferir el inicio no garantiza que dos proyectos terminen de renderizar en momentos distintos.
+
+El job se crea en el momento de enviar la solicitud. NocoDB pasa a `Processing` y el webhook de Energy se dispara al recibir el `jobId`, aunque el render esté programado para después.
+
+La ruta `POST /api/projects/start` admite un mapa opcional `delayHours` por proyecto. Los proyectos sin valor explícito usan 0.
+
+```json
+{
+  "projectIds": ["energy", "energy-german"],
+  "delayHours": { "energy": 0, "energy-german": 2 }
+}
+```
 
 ## Requisitos
 

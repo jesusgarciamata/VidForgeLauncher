@@ -96,11 +96,13 @@ export class VidForgeClient {
     return { Authorization: `Bearer ${this.config.apiKey}` };
   }
 
-  async createJob(record) {
+  async createJob(record, startAt = null) {
+    const body = this.buildPayload(record);
+    if (startAt) body.startAt = startAt;
     const response = await requestJson(`${this.config.baseUrl}/api/v1/jobs`, {
       method: "POST",
       headers: this.headers(),
-      body: this.buildPayload(record),
+      body,
       timeoutMs: this.config.timeoutMs,
     });
     if (!response?.jobId) {

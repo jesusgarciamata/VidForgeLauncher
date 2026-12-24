@@ -21,6 +21,26 @@ function jobStatus(job) {
   return String(job?.status || "").trim().toLowerCase();
 }
 
+// Valida la selección completa antes de iniciar ningún proyecto. Todos los
+// desfases se calculan desde el mismo instante, incluso si NocoDB tarda.
+export function projectStartTimes(ids, delayHours = {}, now = Date.now()) {
+  if (!delayHours || typeof delayHours !== "object" || Array.isArray(delayHours) ||
+      Object.keys(delayHours).some((id) => !ids.includes(id))) {
+    throw new ApiError("Los desfases deben corresponder a los proyectos seleccionados", {
+      status: 400, code: "invalid_delay",
+    });
+  }
+  return new Map(ids.map((id) => {
+    const hours = Object.hasOwn(delayHours, id) ? delayHours[id] : 0;
+    if (!Number.isInteger(hours) || hours < 0 || hours > 168) {
+      throw new ApiError(`El desfase de ${id} debe ser de 0 a 168 horas enteras`, {
+        status: 400, code: "invalid_delay",
+      });
+    }
+    return [id, hours ? new Date(now + hours * 3_600_000).toISOString() : null];
+  }));
+}
+
 export class ProjectOrchestrator {
   constructor({ id = "energy", name = "Energy", nocodb, vidforge, store, pollIntervalMs, timezone, onJobCreated }) {
     this.id = id;
@@ -49,6 +69,8 @@ export class ProjectOrchestrator {
       title: null,
       jobId: null,
       jobStatus: null,
+      requestedStartAt: null,
+      scheduledStartAt: null,
       lastCheckedAt: null,
       nextCheckAt: null,
       error: null,
@@ -107,7 +129,7 @@ export class ProjectOrchestrator {
     }
   }
 
-  async start() {
+  async start(startAt = null) {
     if (this.busy || this.state.queueActive) {
       throw new ApiError(`${this.name} ya está en ejecución`, { status: 409, code: "already_running" });
     }
@@ -123,6 +145,8 @@ export class ProjectOrchestrator {
       ...this.state,
       queueActive: true,
       phase: "starting",
+      requestedStartAt: startAt,
+      scheduledStartAt: null,
       message: "Buscando el primer registro Ready",
       error: null,
     };
@@ -168,6 +192,8 @@ export class ProjectOrchestrator {
           title: processing.Title || null,
           jobId,
           jobStatus: "unknown",
+          requestedStartAt: null,
+          scheduledStartAt: null,
           message: "Continuando el job que ya estaba Processing",
           error: null,
         };
@@ -196,7 +222,7 @@ export class ProjectOrchestrator {
 
       let created;
       try {
-        created = await this.vidforge.createJob(record);
+        created = await this.vidforge.createJob(record, this.state.requestedStartAt);
       } catch (error) {
         try {
           await this.nocodb.updateRecord(record.Id, { Status: "Failed" });
@@ -210,6 +236,8 @@ export class ProjectOrchestrator {
       this.state.phase = "syncing";
       this.state.jobId = created.jobId;
       this.state.jobStatus = created.status || "queued";
+      this.state.scheduledStartAt = created.scheduledStartAt || null;
+      this.state.requestedStartAt = null;
       this.state.message = "VidForge aceptó el job. Actualizando NocoDB";
       await this.persist();
 
@@ -291,6 +319,11 @@ export class ProjectOrchestrator {
       this.state.lastCheckedAt = isoNow();
       this.state.nextCheckAt = null;
       this.state.jobStatus = status || "unknown";
+      if (status !== "queued") {
+        this.state.scheduledStartAt = null;
+      } else if (Object.hasOwn(job, "scheduledStartAt")) {
+        this.state.scheduledStartAt = job.scheduledStartAt || null;
+      }
       this.state.error = null;
 
       if (WAITING_STATUSES.has(status)) {

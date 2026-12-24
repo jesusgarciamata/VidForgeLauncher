@@ -2,9 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { ApiError } from "../src/api-error.js";
 import { notifyEnergyJob } from "../src/energy-webhook.js";
-import { buildEnergyPayload, buildEnergyGermanPayload } from "../src/vidforge.js";
+import { buildEnergyPayload, buildEnergyGermanPayload, VidForgeClient } from "../src/vidforge.js";
 import { NocoDbClient } from "../src/nocodb.js";
-import { ProjectOrchestrator, completionStatus } from "../src/orchestrator.js";
+import { ProjectOrchestrator, completionStatus, projectStartTimes } from "../src/orchestrator.js";
 
 const record = {
   Id: 7,
@@ -154,6 +154,84 @@ test("NocoDB v3 usa baseId y separa id de fields", async () => {
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("los desfases parten del mismo instante y se validan antes de iniciar el lote", () => {
+  const ids = ["energy", "energy-german"];
+  const now = Date.parse("2026-12-31T23:30:00Z");
+  const times = projectStartTimes(ids, { energy: 2, "energy-german": 168 }, now);
+  assert.equal(times.get("energy"), "2027-01-01T01:30:00.000Z");
+  assert.equal(times.get("energy-german"), "2027-01-07T23:30:00.000Z");
+  assert.equal(projectStartTimes(ids).get("energy"), null);
+  assert.equal(projectStartTimes(ids, { energy: 0 }).get("energy"), null);
+  for (const invalid of [-1, 0.5, "2", 169, null, true]) {
+    assert.throws(() => projectStartTimes(ids, { energy: 1, "energy-german": invalid }), { status: 400 });
+  }
+  for (const invalid of [[], null, 1, { otro: 3 }]) {
+    assert.throws(() => projectStartTimes(ids, invalid), { code: "invalid_delay" });
+  }
+});
+
+test("VidForge recibe startAt en la raíz solo si hay desfase, para ambos presets", async (t) => {
+  const bodies = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    bodies.push(JSON.parse(options.body));
+    return Response.json({ jobId: "job-1", status: "queued" });
+  });
+  const time = new Date(Date.now() + 3_600_000).toISOString();
+  for (const builder of [buildEnergyPayload, buildEnergyGermanPayload]) {
+    const client = new VidForgeClient({ baseUrl: "https://vidforge.invalid", apiKey: "test" }, builder);
+    await client.createJob(record, time);
+    await client.createJob(record, null);
+    assert.deepEqual(bodies.shift(), { ...builder(record), startAt: time });
+    assert.deepEqual(bodies.shift(), builder(record));
+  }
+});
+
+test("solo se programa el primer Ready y reiniciar conserva la hora sin reenviar el job ni el webhook", async (t) => {
+  const records = [{ ...record }, { ...record, Id: 8 }];
+  const store = memoryStore();
+  const calls = [];
+  let notices = 0;
+  t.mock.method(console, "log", () => {});
+  const startAt = new Date(Date.now() + 7_200_000).toISOString();
+  let next = { status: "queued" };
+  const vidforge = {
+    async createJob(item, time) {
+      calls.push([item.Id, time]);
+      return { jobId: "job-" + item.Id, status: "queued", scheduledStartAt: time };
+    },
+    async getJob(id) { return { id, ...next }; },
+  };
+  const spawn = () => {
+    const project = new ProjectOrchestrator({
+      store, nocodb: fakeNoco(records), vidforge, pollIntervalMs: 300_000, timezone: "America/Mexico_City",
+      async onJobCreated() { notices++; return 204; },
+    });
+    t.after(() => project.shutdown());
+    return project;
+  };
+  const first = spawn();
+  await first.start(startAt);
+  await waitFor(() => first.timer);
+  first.shutdown();
+  assert.equal(records[0].Status, "Processing");
+  assert.equal(records[1].Status, "Ready");
+  const restored = spawn();
+  await restored.init();
+  await waitFor(() => restored.timer);
+  await restored.poll();
+  assert.equal(restored.publicState().scheduledStartAt, startAt);
+  assert.equal(notices, 1);
+  assert.deepEqual(calls, [[7, startAt]]);
+  next = { status: "running" };
+  await restored.poll();
+  assert.equal(restored.publicState().scheduledStartAt, null);
+  next = { status: "completed" };
+  await restored.poll();
+  await waitFor(() => restored.state.jobId === "job-8" && !restored.busy);
+  assert.deepEqual(calls, [[7, startAt], [8, null]]);
+  assert.equal(notices, 2);
 });
 
 function memoryStore() {

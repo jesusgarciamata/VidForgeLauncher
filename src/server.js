@@ -8,7 +8,7 @@ import { publicError, ApiError } from "./api-error.js";
 import { NocoDbClient } from "./nocodb.js";
 import { VidForgeClient, buildEnergyPayload, buildEnergyGermanPayload } from "./vidforge.js";
 import { StateStore } from "./state-store.js";
-import { ProjectOrchestrator } from "./orchestrator.js";
+import { ProjectOrchestrator, projectStartTimes } from "./orchestrator.js";
 import { notifyEnergyJob } from "./energy-webhook.js";
 
 const config = loadConfig();
@@ -171,12 +171,14 @@ async function handler(request, response) {
       }
 
       const selected = [...new Set(ids)];
+      const times = projectStartTimes(selected, body.delayHours);
+      const startProject = (id) => projects.get(id).start(times.get(id));
       if (selected.length === 1) {
-        const project = await projects.get(selected[0]).start();
+        const project = await startProject(selected[0]);
         return json(response, 202, { project, projects: [project], errors: [] });
       }
 
-      const results = await Promise.allSettled(selected.map((id) => projects.get(id).start()));
+      const results = await Promise.allSettled(selected.map(startProject));
       const started = [];
       const errors = [];
       results.forEach((result, index) => {
