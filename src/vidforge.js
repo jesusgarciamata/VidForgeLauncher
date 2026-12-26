@@ -18,8 +18,8 @@ function fishAudioVoice(voiceId) {
     voiceId,
     model: "s3-pro-free",
     voiceSettings: {
+      // s3-pro-free requiere omitir volume, incluso si el valor es 0.
       speed: 1,
-      volume: 1,
       normalizeLoudness: true,
       temperature: 0.7,
       topP: 0.7,

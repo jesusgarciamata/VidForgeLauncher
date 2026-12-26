@@ -172,6 +172,25 @@ test("los desfases parten del mismo instante y se validan antes de iniciar el lo
   }
 });
 
+test("Fish Audio s3-pro-free omite volume en los envíos de ambos proyectos", async (t) => {
+  const voices = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    voices.push(JSON.parse(options.body).voice);
+    return Response.json({ jobId: "test", status: "queued" });
+  });
+  for (const builder of [buildEnergyPayload, buildEnergyGermanPayload]) {
+    const client = new VidForgeClient({ baseUrl: "https://vidforge.invalid", apiKey: "test" }, builder);
+    await client.createJob(record);
+    await client.createJob(record, new Date(Date.now() + 3_600_000).toISOString());
+  }
+  assert.equal(voices.length, 4);
+  for (const voice of voices) {
+    assert.equal(voice.model, "s3-pro-free");
+    assert.equal(Object.hasOwn(voice.voiceSettings, "volume"), false);
+    assert.equal(voice.voiceSettings.normalizeLoudness, true);
+  }
+});
+
 test("VidForge recibe startAt en la raíz solo si hay desfase, para ambos presets", async (t) => {
   const bodies = [];
   t.mock.method(globalThis, "fetch", async (url, options) => {
